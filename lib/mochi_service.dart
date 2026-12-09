@@ -104,10 +104,11 @@ class MochiService extends ChangeNotifier {
       _subscription = _discovery!.listen(_onDatagram);
       started = true;
       error = null;
+      _ticks = 0;
       _announce();
       _timer = Timer.periodic(const Duration(seconds: 4), (_) {
-        _announce();
         _ticks++;
+        _announce();
         if (_ticks % 3 == 0) {
           _retryQueue();
           notifyListeners();
@@ -208,6 +209,15 @@ class MochiService extends ChangeNotifier {
     try {
       socket.send(bytes, to ?? InternetAddress('255.255.255.255'), port);
     } catch (_) {}
+    if (to == null && _ticks % 3 == 0) {
+      for (final peer in _peers.values.take(24)) {
+        final address = InternetAddress.tryParse(peer.host);
+        if (address == null || !isLocalAddress(address) || address.isLoopback) continue;
+        try {
+          socket.send(bytes, address, discoveryPort);
+        } catch (_) {}
+      }
+    }
   }
 
   void refresh() {
@@ -572,6 +582,16 @@ class MochiService extends ChangeNotifier {
     final filename = kind == 'file' && data['filename'] is String
       ? safeName(data['filename'] as String) : '';
     if (kind == 'file' && filename.isEmpty) throw const FormatException('Brak nazwy pliku');
+    final known = _peers[senderId];
+    if (known != null && known.host == socket.remoteAddress.address) {
+      final wasOnline = known.online;
+      _peers[senderId] = Peer(id: known.id, name: sender, platform: known.platform,
+        host: known.host, port: port, seen: DateTime.now());
+      if (!wasOnline || known.name != sender || known.port != port) {
+        _savePeers();
+        notifyListeners();
+      }
+    }
     final existing = inbox.where((item) =>
       item.id == requestId && item.senderId == senderId).firstOrNull;
     if (existing != null) {
