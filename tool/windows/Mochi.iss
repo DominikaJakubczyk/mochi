@@ -20,6 +20,7 @@ AppPublisherURL=https://github.com/DominikaJakubczyk/mochi
 DefaultDirName={localappdata}\Programs\Mochi
 DefaultGroupName=Mochi
 PrivilegesRequired=lowest
+MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\mochi.exe
