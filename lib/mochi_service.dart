@@ -105,6 +105,7 @@ class MochiService extends ChangeNotifier {
       favorites.addAll(_prefs!.getStringList('favorites') ?? []);
       manualHosts.addAll(_prefs!.getStringList('manual_hosts') ?? []);
       _loadSaved();
+      await _cleanStaging();
       _server = await ServerSocket.bind(InternetAddress.anyIPv4, transferPort);
       _server!.listen(_handleConnection, onError: (Object value) {
         error = 'Nasłuchiwanie: $value';
@@ -129,6 +130,11 @@ class MochiService extends ChangeNotifier {
       _probeKnownPeers();
       _retryQueue();
       notifyListeners();
+      for (final request in requests.take(5)) {
+        try {
+          await onRequest?.call(request);
+        } catch (_) {}
+      }
     } catch (e) {
       error = '$e';
       await stop();
@@ -162,6 +168,29 @@ class MochiService extends ChangeNotifier {
         final item = IncomingRequest.fromJson(Map<String, dynamic>.from(entry as Map));
         if (item.status == 'receiving') item.status = 'approved';
         inbox.add(item);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _cleanStaging() async {
+    if (!Platform.isAndroid && !Platform.isMacOS) return;
+    try {
+      final base = Platform.isMacOS
+        ? await getApplicationSupportDirectory()
+        : await getApplicationDocumentsDirectory();
+      final directory = Directory(base.path + '/Mochi/outbox');
+      if (!await directory.exists()) return;
+      final active = outbox.where((item) => item.staged &&
+        (item.status == 'waiting' || item.status == 'notified' ||
+         item.status == 'approved' || item.status == 'sending'))
+        .map((item) => item.path).toSet();
+      await for (final entry in directory.list(followLinks: false)) {
+        if (entry is! File || active.contains(entry.path)) continue;
+        final name = entry.uri.pathSegments.last;
+        if (!RegExp(r'^[a-f0-9]{32}(\.part)?$').hasMatch(name)) continue;
+        try {
+          await entry.delete();
+        } catch (_) {}
       }
     } catch (_) {}
   }
@@ -495,9 +524,9 @@ class MochiService extends ChangeNotifier {
   Future<void> cancel(Outgoing item) async {
     if (item.status == 'sending' || item.status == 'done') return;
     item.status = 'cancelled';
-    _notifyCancel(item);
-    await _clearStaged(item);
     await _save();
+    await _clearStaged(item);
+    _notifyCancel(item);
     notifyListeners();
   }
 
@@ -569,10 +598,8 @@ class MochiService extends ChangeNotifier {
       if (item.status == 'approved' && status == 'pending') return;
       if (status == 'rejected' || status == 'cancelled') {
         item.status = status as String;
-        await _clearStaged(item);
       } else if (status == 'received') {
         item.status = 'done';
-        await _clearStaged(item);
       } else if (status == 'pending') {
         item.status = 'notified';
       } else if (status == 'approved') {
@@ -583,6 +610,9 @@ class MochiService extends ChangeNotifier {
       _peerFailures.remove(item.peerId);
       item.lastError = '';
       await _save();
+      if (item.status == 'done' || item.status == 'rejected' || item.status == 'cancelled') {
+        await _clearStaged(item);
+      }
       notifyListeners();
     } catch (_) {
       _peerFailures[item.peerId] = DateTime.now();
@@ -723,8 +753,8 @@ class MochiService extends ChangeNotifier {
     }
     if (item.status == 'waiting' || item.status == 'notified' || item.status == 'approved') {
       item.status = status as String;
-      if (status == 'rejected') await _clearStaged(item);
       await _save();
+      if (status == 'rejected') await _clearStaged(item);
       notifyListeners();
     }
     sendJson(socket, {'ok': true});
@@ -853,6 +883,7 @@ class MochiService extends ChangeNotifier {
         final response = await reader.readJson();
         if (response['stored'] != true) throw StateError('Brak potwierdzenia zapisu');
         item.status = 'done';
+        await _save();
         await _clearStaged(item);
       } catch (e) {
         item.status = 'waiting';

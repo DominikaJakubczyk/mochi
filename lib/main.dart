@@ -318,7 +318,8 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
               icon: const Icon(Icons.content_copy_rounded, size: 18), label: const Text('Tekst'))),
           ]),
         ])),
-      const Padding(padding: EdgeInsets.only(top: 5), child: Text('Urządzenie offline? Przesyłka poczeka w kolejce do uruchomienia Mochi.', style: TextStyle(color: Color(0xFF857895), fontSize: 12))),
+      if (service.peers.any((peer) => !peer.online))
+        const Padding(padding: EdgeInsets.only(top: 5), child: Text('Urządzenie offline? Przesyłka poczeka w kolejce do uruchomienia Mochi.', style: TextStyle(color: Color(0xFF857895), fontSize: 12))),
     ]);
     final pending = <Widget>[
       if (service.requests.isNotEmpty) ...[

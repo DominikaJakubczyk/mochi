@@ -175,8 +175,17 @@ class HistoryPanel extends StatelessWidget {
       const SizedBox(height: 8),
       Text(_date(item.created), style: const TextStyle(fontSize: 11, color: Colors.black45)),
       Wrap(alignment: WrapAlignment.end, spacing: 4, children: [
-        if (item.status == 'approved')
+        if (item.status == 'approved') ...[
           TextButton(onPressed: () => service.retryReceive(item), child: const Text('Spróbuj teraz')),
+          if (!isText)
+            TextButton(onPressed: () async {
+              try {
+                await service.chooseSaveFolder(request: item);
+              } catch (e) {
+                onMessage('Nie można zmienić folderu: $e');
+              }
+            }, child: const Text('Zmień folder')),
+        ],
         if (isText && item.status == 'received') ...[
           TextButton.icon(onPressed: () async {
             await Clipboard.setData(ClipboardData(text: item.text));
