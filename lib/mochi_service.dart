@@ -42,8 +42,8 @@ class MochiService extends ChangeNotifier {
   Peer? findPeer(String peerId) => _peers[peerId];
 
   List<Peer> get peers {
-    final availableHosts = _peers.values.where((peer) => peer.online).map((peer) => peer.host).toSet();
-    final result = _peers.values.where((peer) => !peer.manual || !availableHosts.contains(peer.host)).toList();
+    final knownHosts = _peers.values.where((peer) => !peer.manual).map((peer) => peer.host).toSet();
+    final result = _peers.values.where((peer) => !peer.manual || !knownHosts.contains(peer.host)).toList();
     result.sort((a, b) {
       final af = favorites.contains(a.id) ? 0 : 1;
       final bf = favorites.contains(b.id) ? 0 : 1;
@@ -369,8 +369,10 @@ class MochiService extends ChangeNotifier {
       if (size > maxFileBytes) throw const FormatException('Plik jest zbyt duży');
       var path = file.path;
       var staged = false;
-      if (Platform.isAndroid) {
-        final base = await getApplicationDocumentsDirectory();
+      if (Platform.isAndroid || Platform.isMacOS) {
+        final base = Platform.isMacOS
+          ? await getApplicationSupportDirectory()
+          : await getApplicationDocumentsDirectory();
         final directory = Directory(base.path + '/Mochi/outbox');
         await directory.create(recursive: true);
         final key = randomId();

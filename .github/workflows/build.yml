@@ -47,6 +47,12 @@ jobs:
           cp .github/gradle/maven-central-mirror.gradle ~/.gradle/init.d/
       - name: Configure Android
         run: bash tool/bootstrap.sh android
+      - name: Isolate Android test installation
+        if: ${{ contains(github.ref_name, '-debug-') }}
+        run: |
+          sed -i 's/applicationId = "dev.mochi.transfer"/applicationId = "dev.mochi.transfer.test"/' android/app/build.gradle.kts
+          sed -i 's/android:label="Mochi"/android:label="Mochi test"/' android/app/src/main/AndroidManifest.xml
+          grep -Fq 'applicationId = "dev.mochi.transfer.test"' android/app/build.gradle.kts
       - name: Build APK (release)
         if: ${{ !contains(github.ref_name, '-debug-') }}
         run: flutter build apk --release

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -55,7 +56,15 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.mochi/transfer").setMethodCallHandler { call, result ->
             when (call.method) {
-                "deviceName" -> result.success(Build.MODEL)
+                "deviceName" -> {
+                    val configured = if (Build.VERSION.SDK_INT >= 25) {
+                        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+                    } else null
+                    val fallback = Build.MANUFACTURER + " " + Build.MODEL
+                    result.success(configured?.trim()?.takeIf {
+                        it.isNotEmpty() && !it.equals("localhost", true)
+                    } ?: fallback)
+                }
 
                 "needsLocalNetworkPermission" ->
                     result.success(Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37)
