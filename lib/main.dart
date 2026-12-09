@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'history_panel.dart';
 import 'mochi_service.dart';
 import 'protocol.dart';
 
@@ -124,7 +125,7 @@ class _MochiHomeState extends State<MochiHome> {
       final files = await openFiles();
       if (files.isEmpty) return;
       await service.sendFiles(peer, files);
-      _message('Wysłano ${files.length} plików');
+      _message('Dodano do kolejki ${files.length} plików');
     } catch (e) {
       _message('$e');
     }
@@ -147,7 +148,7 @@ class _MochiHomeState extends State<MochiHome> {
     if (value == null || value.trim().isEmpty) return;
     try {
       await service.sendText(peer, value);
-      _message('Tekst wysłany');
+      _message('Wiadomość zapisana w kolejce');
     } catch (e) {
       _message('$e');
     }
@@ -210,15 +211,15 @@ class _MochiHomeState extends State<MochiHome> {
           Row(children: [
             Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFF2ECFF), borderRadius: BorderRadius.circular(16)), child: Icon(icon, size: 25, color: lavender)),
             const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: ink), overflow: TextOverflow.ellipsis), Text(peer.host, style: const TextStyle(color: Colors.black45, fontSize: 12))])),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: ink), overflow: TextOverflow.ellipsis), Text(peer.host + (peer.online ? '  ·  Online' : peer.manual ? '  ·  Ręcznie dodany' : '  ·  Offline'), style: TextStyle(color: peer.online ? const Color(0xFF46986B) : Colors.black45, fontSize: 12))])),
             IconButton(tooltip: favorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych', onPressed: () => service.toggleFavorite(peer), icon: Icon(favorite ? Icons.star_rounded : Icons.star_border_rounded, color: favorite ? const Color(0xFFFFB33C) : Colors.black38)),
             if (peer.manual) IconButton(tooltip: 'Usuń urządzenie', onPressed: () => service.removeManual(peer), icon: const Icon(Icons.close_rounded, size: 20)),
           ]),
           const SizedBox(height: 14),
           Row(children: [
-            Expanded(child: FilledButton.icon(onPressed: service.activity == null ? () => _chooseFiles(peer) : null, icon: const Icon(Icons.file_upload_outlined, size: 19), label: const Text('Pliki'))),
+            Expanded(child: FilledButton.icon(onPressed: () => _chooseFiles(peer), icon: const Icon(Icons.file_upload_outlined, size: 19), label: const Text('Pliki'))),
             const SizedBox(width: 10),
-            Expanded(child: OutlinedButton.icon(onPressed: service.activity == null ? () => _sendText(peer) : null, icon: const Icon(Icons.content_copy_rounded, size: 18), label: const Text('Tekst'), style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))))),
+            Expanded(child: OutlinedButton.icon(onPressed: () => _sendText(peer), icon: const Icon(Icons.content_copy_rounded, size: 18), label: const Text('Tekst'), style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))))),
           ]),
         ],
       )),
@@ -259,6 +260,7 @@ class _MochiHomeState extends State<MochiHome> {
         child: Center(child: Column(children: [Icon(Icons.wifi_tethering_rounded, color: lavender, size: 38), SizedBox(height: 8), Text('Szukam innych Mochi...', style: TextStyle(fontWeight: FontWeight.w700)), SizedBox(height: 6), Text('Uruchom aplikację na urządzeniu w tej samej sieci Wi-Fi.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54))])),
       )),
       ...service.peers.map(_device),
+      const Padding(padding: EdgeInsets.only(top: 5), child: Text('Urządzenie offline? Przesyłka poczeka w kolejce do uruchomienia Mochi.', style: TextStyle(color: Color(0xFF857895), fontSize: 12))),
     ]);
     final details = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (service.requests.isNotEmpty) ...[
@@ -284,13 +286,7 @@ class _MochiHomeState extends State<MochiHome> {
         _panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(service.activity!, maxLines: 2, overflow: TextOverflow.ellipsis), const SizedBox(height: 12), LinearProgressIndicator(value: service.progress, borderRadius: BorderRadius.circular(8))])),
       ],
       const SizedBox(height: 22),
-      const Text('Ostatnie przesyłki', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: ink)),
-      const SizedBox(height: 10),
-      if (service.events.isEmpty) _panel(child: const Text('Tutaj pojawi się historia przesłanych plików i tekstów.', style: TextStyle(color: Colors.black54))),
-      ...service.events.take(10).map((event) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: _panel(child: Row(children: [Icon(event.success ? Icons.check_circle_rounded : Icons.error_outline_rounded, color: event.success ? const Color(0xFF65BA88) : Colors.redAccent), const SizedBox(width: 10), Expanded(child: Text(event.message, style: const TextStyle(fontSize: 13)))])),
-      )),
+      HistoryPanel(service: service, onMessage: _message),
     ]);
     return Scaffold(
       body: Container(

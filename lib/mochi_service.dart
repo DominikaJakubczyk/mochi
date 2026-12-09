@@ -8,62 +8,44 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'mochi_models.dart';
 import 'protocol.dart';
 
-class Peer {
-  const Peer({required this.id, required this.name, required this.platform, required this.host, required this.port, required this.seen, this.manual = false});
-  final String id;
-  final String name;
-  final String platform;
-  final String host;
-  final int port;
-  final DateTime seen;
-  final bool manual;
-}
-
-class IncomingRequest {
-  IncomingRequest({required this.sender, required this.kind, required this.filename, required this.size, required this.text});
-  final String sender;
-  final String kind;
-  final String filename;
-  final int size;
-  final String text;
-  final Completer<bool> decision = Completer<bool>();
-}
-
-class TransferEvent {
-  TransferEvent(this.message, this.success) : at = DateTime.now();
-  final String message;
-  final bool success;
-  final DateTime at;
-}
+export 'mochi_models.dart';
 
 class MochiService extends ChangeNotifier {
-  String id = '';
-  String name = '';
-  String? error;
-  String? activity;
+  String id = '', name = '';
+  String? error, activity;
   double progress = 0;
   bool started = false;
 
   final Map<String, Peer> _peers = {};
   final Set<String> favorites = {};
-  final List<IncomingRequest> requests = [];
-  final List<TransferEvent> events = [];
   final List<String> manualHosts = [];
+  final List<Outgoing> outbox = [];
+  final List<IncomingRequest> inbox = [];
+  final Set<String> _offering = {}, _receiving = {}, _sending = {};
+  final Map<String, DateTime> _attempts = {};
   RawDatagramSocket? _discovery;
   ServerSocket? _server;
   StreamSubscription<RawSocketEvent>? _subscription;
   Timer? _timer;
   SharedPreferences? _prefs;
+  Future<void> _saving = Future<void>.value();
+  int _ticks = 0;
   Future<void> Function(IncomingRequest)? onRequest;
 
+  List<IncomingRequest> get requests => inbox.where((item) => item.status == 'pending').toList();
+  Peer? findPeer(String peerId) => _peers[peerId];
+
   List<Peer> get peers {
-    final result = _peers.values.toList();
+    final availableHosts = _peers.values.where((peer) => peer.online).map((peer) => peer.host).toSet();
+    final result = _peers.values.where((peer) => !peer.manual || !availableHosts.contains(peer.host)).toList();
     result.sort((a, b) {
       final af = favorites.contains(a.id) ? 0 : 1;
       final bf = favorites.contains(b.id) ? 0 : 1;
       if (af != bf) return af.compareTo(bf);
+      if (a.online != b.online) return a.online ? -1 : 1;
       return a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
     return result;
@@ -72,30 +54,38 @@ class MochiService extends ChangeNotifier {
   Future<void> start() async {
     if (started) return;
     try {
-      _prefs = await SharedPreferences.getInstance();
+      _prefs ??= await SharedPreferences.getInstance();
       id = _prefs!.getString('device_id') ?? randomId();
       name = _prefs!.getString('device_name') ?? Platform.localHostname;
+      await _prefs!.setString('device_id', id);
+      favorites.clear();
+      manualHosts.clear();
+      _peers.clear();
+      outbox.clear();
+      inbox.clear();
       favorites.addAll(_prefs!.getStringList('favorites') ?? []);
       manualHosts.addAll(_prefs!.getStringList('manual_hosts') ?? []);
-      await _prefs!.setString('device_id', id);
+      _loadSaved();
       _server = await ServerSocket.bind(InternetAddress.anyIPv4, transferPort);
-      _server!.listen(_handleConnection, onError: (Object e) => _record('Odbieranie: $e', false));
+      _server!.listen(_handleConnection, onError: (Object value) {
+        error = 'Nasłuchiwanie: $value';
+        notifyListeners();
+      });
       _discovery = await RawDatagramSocket.bind(InternetAddress.anyIPv4, discoveryPort, reuseAddress: true);
       _discovery!.broadcastEnabled = true;
       _subscription = _discovery!.listen(_onDatagram);
-      _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-        _announce();
-        final cutoff = DateTime.now().subtract(const Duration(seconds: 13));
-        final count = _peers.length;
-        _peers.removeWhere((_, peer) => !peer.manual && peer.seen.isBefore(cutoff));
-        if (_peers.length != count) notifyListeners();
-      });
-      for (final host in manualHosts) {
-        _peers['manual:$host'] = Peer(id: 'manual:$host', name: host, platform: 'unknown', host: host, port: transferPort, seen: DateTime.now(), manual: true);
-      }
       started = true;
       error = null;
       _announce();
+      _timer = Timer.periodic(const Duration(seconds: 4), (_) {
+        _announce();
+        _ticks++;
+        if (_ticks % 3 == 0) {
+          _retryQueue();
+          notifyListeners();
+        }
+      });
+      _retryQueue();
       notifyListeners();
     } catch (e) {
       error = '$e';
@@ -104,12 +94,73 @@ class MochiService extends ChangeNotifier {
     }
   }
 
+  void _loadSaved() {
+    try {
+      final saved = jsonDecode(_prefs?.getString('known_peers_v2') ?? '[]') as List<dynamic>;
+      for (final entry in saved) {
+        final peer = Peer.fromJson(Map<String, dynamic>.from(entry as Map));
+        _peers[peer.id] = peer;
+      }
+    } catch (_) {}
+    for (final host in manualHosts) {
+      _peers['manual:$host'] = Peer(id: 'manual:$host', name: host, platform: 'unknown',
+        host: host, port: transferPort, seen: DateTime.fromMillisecondsSinceEpoch(0), manual: true);
+    }
+    try {
+      final saved = jsonDecode(_prefs?.getString('outbox_v2') ?? '[]') as List<dynamic>;
+      for (final entry in saved) {
+        final item = Outgoing.fromJson(Map<String, dynamic>.from(entry as Map));
+        if (item.status == 'sending') item.status = 'waiting';
+        outbox.add(item);
+      }
+    } catch (_) {}
+    try {
+      final saved = jsonDecode(_prefs?.getString('inbox_v2') ?? '[]') as List<dynamic>;
+      for (final entry in saved) {
+        final item = IncomingRequest.fromJson(Map<String, dynamic>.from(entry as Map));
+        if (item.status == 'receiving') item.status = 'approved';
+        inbox.add(item);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _save() {
+    final outgoing = jsonEncode(outbox.map((item) => item.toJson()).toList());
+    final incoming = jsonEncode(inbox.map((item) => item.toJson()).toList());
+    _saving = _saving.catchError((Object _) {}).then((_) async {
+      await _prefs?.setString('outbox_v2', outgoing);
+      await _prefs?.setString('inbox_v2', incoming);
+    });
+    return _saving;
+  }
+
+  Future<void> _savePeers() async {
+    await _prefs?.setString('known_peers_v2', jsonEncode(_peers.values
+      .where((peer) => !peer.manual).map((peer) => peer.toJson()).toList()));
+  }
+
+  void _trimHistory() {
+    while (outbox.length > 300) {
+      final index = outbox.lastIndexWhere((item) => item.status == 'done' ||
+        item.status == 'cancelled' || item.status == 'rejected');
+      if (index < 0) break;
+      outbox.removeAt(index);
+    }
+    while (inbox.length > 300) {
+      final index = inbox.lastIndexWhere((item) => item.status == 'received' || item.status == 'rejected');
+      if (index < 0) break;
+      inbox.removeAt(index);
+    }
+  }
+
   Future<void> stop() async {
     _timer?.cancel();
+    _timer = null;
     await _subscription?.cancel();
+    _subscription = null;
     _discovery?.close();
-    await _server?.close();
     _discovery = null;
+    await _server?.close();
     _server = null;
     started = false;
     notifyListeners();
@@ -124,32 +175,45 @@ class MochiService extends ChangeNotifier {
     }));
     try {
       socket.send(bytes, to ?? InternetAddress('255.255.255.255'), port);
-    } catch (e) {
-      error = '$e';
-      notifyListeners();
-    }
+    } catch (_) {}
   }
 
-  void refresh() => _announce();
+  void refresh() {
+    _announce();
+    _retryQueue();
+    notifyListeners();
+  }
 
   void _onDatagram(RawSocketEvent event) {
     if (event != RawSocketEvent.read) return;
     Datagram? datagram;
     while ((datagram = _discovery?.receive()) != null) {
-      final d = datagram!;
+      final data = datagram!;
       try {
-        if (d.data.length > 1024) continue;
-        final value = jsonDecode(utf8.decode(d.data));
-        if (value is! Map<String, dynamic> || value['app'] != 'mochi' || value['v'] != protocolVersion) continue;
-        final peerId = value['id'];
-        final peerName = value['name'];
-        final port = value['port'];
-        if (peerId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(peerId) || peerId == id || peerName is! String || peerName.isEmpty || peerName.length > 80 || port is! int || port < 1 || port > 65535) continue;
-        final host = d.address.address;
+        if (data.data.length > 1024) continue;
+        final json = jsonDecode(utf8.decode(data.data));
+        if (json is! Map<String, dynamic> || json['app'] != 'mochi' || json['v'] != protocolVersion) continue;
+        final peerId = json['id'];
+        final peerName = json['name'];
+        final port = json['port'];
+        if (peerId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(peerId) || peerId == id ||
+            peerName is! String || peerName.trim().isEmpty || peerName.length > 80 ||
+            port is! int || port < 1 || port > 65535) continue;
+        final host = data.address.address;
         final previous = _peers[peerId];
-        _peers[peerId] = Peer(id: peerId, name: peerName, platform: value['platform'] is String ? value['platform'] as String : 'unknown', host: host, port: port, seen: DateTime.now());
-        if (previous == null || previous.name != peerName || previous.host != host || previous.port != port) notifyListeners();
-        if (previous == null) _announce(to: d.address, port: d.port);
+        final wasOnline = previous?.online ?? false;
+        _peers[peerId] = Peer(id: peerId, name: peerName,
+          platform: json['platform'] is String ? json['platform'] as String : 'unknown',
+          host: host, port: port, seen: DateTime.now());
+        if (previous == null || previous.name != peerName ||
+            previous.host != host || previous.port != port || !wasOnline) {
+          _savePeers();
+          notifyListeners();
+        }
+        if (!wasOnline) {
+          _announce(to: data.address, port: data.port);
+          _retryQueue();
+        }
       } catch (_) {}
     }
   }
@@ -170,11 +234,16 @@ class MochiService extends ChangeNotifier {
   }
 
   Future<bool> addManual(String host) async {
-    final ip = InternetAddress.tryParse(host.trim());
-    if (ip == null || ip.type != InternetAddressType.IPv4 || ip.isLoopback || ip.isMulticast) return false;
-    if (!manualHosts.contains(ip.address)) manualHosts.add(ip.address);
-    _peers['manual:${ip.address}'] = Peer(id: 'manual:${ip.address}', name: ip.address, platform: 'unknown', host: ip.address, port: transferPort, seen: DateTime.now(), manual: true);
+    final address = InternetAddress.tryParse(host.trim());
+    if (address == null || address.type != InternetAddressType.IPv4 ||
+        address.isLoopback || address.isMulticast) return false;
+    if (!manualHosts.contains(address.address)) manualHosts.add(address.address);
+    final key = 'manual:' + address.address;
+    _peers[key] = Peer(id: key, name: address.address, platform: 'unknown',
+      host: address.address, port: transferPort,
+      seen: DateTime.fromMillisecondsSinceEpoch(0), manual: true);
     await _prefs?.setStringList('manual_hosts', manualHosts);
+    _retryQueue();
     notifyListeners();
     return true;
   }
@@ -189,121 +258,386 @@ class MochiService extends ChangeNotifier {
     notifyListeners();
   }
 
+  int get _pendingCount => outbox.where((item) =>
+    item.status == 'waiting' || item.status == 'notified' || item.status == 'sending').length;
+
   Future<void> sendText(Peer peer, String value) async {
     final bytes = utf8.encode(value);
     if (bytes.isEmpty || bytes.length > maxTextBytes) throw const FormatException('Tekst może mieć maksymalnie 64 KB');
-    await _send(peer, {'kind': 'text', 'size': bytes.length}, textData: bytes);
+    if (_pendingCount >= 150) throw StateError('Kolejka jest pełna');
+    outbox.insert(0, Outgoing(id: randomId(), peerId: peer.id, peerName: peer.name,
+      host: peer.host, port: peer.port, kind: 'text', filename: '', size: bytes.length,
+      token: randomId(), created: DateTime.now().millisecondsSinceEpoch, text: value));
+    _trimHistory();
+    await _save();
+    notifyListeners();
+    _retryQueue();
   }
 
   Future<void> sendFiles(Peer peer, List<XFile> files) async {
     for (final file in files) {
-      final length = await file.length();
-      if (length > maxFileBytes) throw const FormatException('Plik jest zbyt duży');
-      await _send(peer, {'kind': 'file', 'filename': safeName(file.name), 'size': length}, file: file);
+      await _queueFile(peer, file);
     }
   }
 
-  Future<void> _send(Peer peer, Map<String, Object> meta, {XFile? file, List<int>? textData}) async {
+  Future<void> _queueFile(Peer peer, XFile file) async {
+    final size = await file.length();
+    if (size > maxFileBytes) throw const FormatException('Plik jest zbyt duży');
+    if (_pendingCount >= 150) throw StateError('Kolejka jest pełna');
+    final itemId = randomId();
+    var path = file.path;
+    var staged = false;
+    if (Platform.isAndroid) {
+      final base = await getApplicationDocumentsDirectory();
+      final directory = Directory(base.path + '/Mochi/outbox');
+      await directory.create(recursive: true);
+      final temporary = File(directory.path + '/$itemId.part');
+      final target = File(directory.path + '/$itemId');
+      final output = temporary.openWrite();
+      try {
+        await output.addStream(file.openRead());
+        await output.close();
+        await temporary.rename(target.path);
+      } catch (_) {
+        await output.close();
+        if (await temporary.exists()) await temporary.delete();
+        rethrow;
+      }
+      path = target.path;
+      staged = true;
+    }
+    outbox.insert(0, Outgoing(id: itemId, peerId: peer.id, peerName: peer.name,
+      host: peer.host, port: peer.port, kind: 'file', filename: safeName(file.name),
+      size: size, token: randomId(), created: DateTime.now().millisecondsSinceEpoch,
+      path: path, staged: staged));
+    _trimHistory();
+    await _save();
+    notifyListeners();
+    _retryQueue();
+  }
+
+  Future<void> resend(Outgoing previous) async {
+    final peer = _peers[previous.peerId] ?? Peer(id: previous.peerId,
+      name: previous.peerName, platform: 'unknown', host: previous.host, port: previous.port,
+      seen: DateTime.fromMillisecondsSinceEpoch(0), manual: true);
+    if (previous.kind == 'text') {
+      await sendText(peer, previous.text);
+      return;
+    }
+    if (previous.path.isEmpty || !await File(previous.path).exists()) {
+      throw StateError('Plik nie jest już dostępny. Wybierz go ponownie.');
+    }
+    await _queueFile(peer, XFile(previous.path, name: previous.filename));
+  }
+
+  Future<void> cancel(Outgoing item) async {
+    if (item.status == 'sending' || item.status == 'done') return;
+    item.status = 'cancelled';
+    await _clearStaged(item);
+    await _save();
+    notifyListeners();
+  }
+
+  Future<void> _clearStaged(Outgoing item) async {
+    if (!item.staged || item.path.isEmpty) return;
+    try {
+      final file = File(item.path);
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+
+  void _retryQueue() {
+    if (!started) return;
+    final now = DateTime.now();
+    for (final item in outbox) {
+      if (_offering.length >= 3) break;
+      if (item.status != 'waiting' && item.status != 'notified') continue;
+      final last = _attempts[item.id];
+      if (_offering.contains(item.id) || (last != null && now.difference(last).inSeconds < 14)) continue;
+      final peer = _peers[item.peerId];
+      if (peer != null && !peer.online && !peer.manual) continue;
+      _attempts[item.id] = now;
+      _offering.add(item.id);
+      _offer(item, peer).whenComplete(() => _offering.remove(item.id));
+    }
+    for (final item in inbox) {
+      if (item.status != 'approved' || _receiving.contains(item.id)) continue;
+      final last = _attempts['pull:' + item.id];
+      if (last != null && now.difference(last).inSeconds < 14) continue;
+      final peer = _peers[item.senderId];
+      if (peer != null && peer.online) {
+        item.host = peer.host;
+        item.port = peer.port;
+      }
+      _attempts['pull:' + item.id] = now;
+      _receive(item);
+    }
+  }
+
+  Future<void> _offer(Outgoing item, Peer? peer) async {
     Socket? socket;
     SocketReader? reader;
-    activity = '${file == null ? 'Tekst' : file.name} → ${peer.name}';
-    progress = 0;
-    notifyListeners();
     try {
-      socket = await Socket.connect(peer.host, peer.port, timeout: const Duration(seconds: 7));
-      socket.setOption(SocketOption.tcpNoDelay, true);
-      reader = SocketReader(socket.timeout(const Duration(minutes: 5)));
-      sendJson(socket, {'v': protocolVersion, 'id': id, 'name': name, ...meta});
+      socket = await Socket.connect(peer?.host ?? item.host, peer?.port ?? item.port,
+        timeout: const Duration(seconds: 3));
+      reader = SocketReader(socket.timeout(const Duration(seconds: 10)));
+      sendJson(socket, {
+        'v': protocolVersion, 'op': 'offer', 'request': item.id,
+        'senderId': id, 'sender': name,
+        'target': item.peerId.startsWith('manual:') ? '' : item.peerId,
+        'port': transferPort, 'token': item.token, 'kind': item.kind,
+        'filename': item.filename, 'size': item.size,
+      });
       await socket.flush();
-      final approval = await reader.readJson();
-      if (approval['ok'] != true) throw StateError('Odbiorca odrzucił lub nie zaakceptował przesyłki');
-      if (textData != null) {
-        socket.add(textData);
-        await socket.flush();
-      } else if (file != null) {
-        final total = await file.length();
-        var sent = 0;
-        var lastUpdate = DateTime.fromMillisecondsSinceEpoch(0);
-        await socket.addStream(file.openRead().map((chunk) {
-          sent += chunk.length;
-          final now = DateTime.now();
-          if (sent == total || now.difference(lastUpdate).inMilliseconds >= 100) {
-            progress = total == 0 ? 1 : sent / total;
-            lastUpdate = now;
-            notifyListeners();
-          }
-          return chunk;
-        }));
-        await socket.flush();
+      final response = await reader.readJson();
+      if (item.status == 'cancelled' || item.status == 'done' || item.status == 'sending') return;
+      final status = response['status'];
+      if (status == 'rejected') {
+        item.status = 'rejected';
+        await _clearStaged(item);
+      } else if (status == 'received') {
+        item.status = 'done';
+        await _clearStaged(item);
+      } else if (status == 'pending' || status == 'approved') {
+        item.status = 'notified';
+      } else {
+        return;
       }
-      final result = await reader.readJson();
-      if (result['stored'] != true) throw StateError('Odbiorca nie potwierdził odbioru');
-      _record('Wysłano ${file?.name ?? 'tekst'} do ${peer.name}', true);
-    } catch (e) {
-      _record('Nie wysłano do ${peer.name}: $e', false);
-      rethrow;
+      item.lastError = '';
+      await _save();
+      notifyListeners();
+    } catch (_) {
+      if (item.status == 'notified') {
+        item.status = 'waiting';
+        await _save();
+        notifyListeners();
+      }
     } finally {
       socket?.destroy();
       await reader?.close();
-      activity = null;
-      progress = 0;
-      notifyListeners();
     }
   }
 
   Future<void> _handleConnection(Socket socket) async {
     SocketReader? reader;
-    File? partial;
     try {
-      socket.setOption(SocketOption.tcpNoDelay, true);
       reader = SocketReader(socket.timeout(const Duration(minutes: 5)));
       final message = await reader.readJson();
-      if (message['v'] != protocolVersion || message['name'] is! String || message['kind'] is! String || message['size'] is! int) throw const FormatException('Niepoprawna prośba');
-      final kind = message['kind'] as String;
-      final size = message['size'] as int;
-      final sender = (message['name'] as String).trim();
-      if (sender.isEmpty || sender.length > 80 || (kind != 'file' && kind != 'text') || size < 0 || (kind == 'file' && size > maxFileBytes)) throw const FormatException('Niepoprawna przesyłka');
-      if (kind == 'text' && (size == 0 || size > maxTextBytes)) throw const FormatException('Niepoprawny tekst');
-      final filename = kind == 'file' && message['filename'] is String ? safeName(message['filename'] as String) : '';
-      if (kind == 'file' && filename.isEmpty) throw const FormatException('Brak nazwy pliku');
-      if (requests.length >= 5) {
+      if (message['v'] != protocolVersion) throw const FormatException('Nieobsługiwana wersja protokołu');
+      if (message['op'] == 'offer') {
+        await _handleOffer(socket, message);
+      } else if (message['op'] == 'pull') {
+        await _handlePull(socket, reader, message);
+      } else {
+        throw const FormatException('Niepoprawna operacja');
+      }
+    } catch (_) {
+      try {
         sendJson(socket, {'ok': false});
+        await socket.flush();
+      } catch (_) {}
+    } finally {
+      socket.destroy();
+      await reader?.close();
+    }
+  }
+
+  Future<void> _handleOffer(Socket socket, Map<String, dynamic> data) async {
+    final requestId = data['request'];
+    final senderId = data['senderId'];
+    final sender = data['sender'];
+    final target = data['target'];
+    final token = data['token'];
+    final kind = data['kind'];
+    final size = data['size'];
+    final port = data['port'];
+    if (requestId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(requestId) ||
+        senderId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(senderId) ||
+        senderId == id || sender is! String || sender.trim().isEmpty || sender.length > 80 ||
+        target is! String || (target.isNotEmpty && target != id) ||
+        token is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(token) ||
+        (kind != 'file' && kind != 'text') || size is! int || size < 0 ||
+        (kind == 'file' && size > maxFileBytes) ||
+        (kind == 'text' && (size == 0 || size > maxTextBytes)) ||
+        port is! int || port < 1 || port > 65535) {
+      throw const FormatException('Niepoprawne zgłoszenie');
+    }
+    final filename = kind == 'file' && data['filename'] is String
+      ? safeName(data['filename'] as String) : '';
+    final existing = inbox.where((item) =>
+      item.id == requestId && item.senderId == senderId).firstOrNull;
+    if (existing != null) {
+      if (existing.token != token || existing.size != size || existing.kind != kind) {
+        sendJson(socket, {'status': 'rejected'});
         await socket.flush();
         return;
       }
-      final request = IncomingRequest(sender: sender, kind: kind, filename: filename, size: size, text: '');
-      requests.add(request);
-      notifyListeners();
-      try {
-        await onRequest?.call(request);
-        final approved = await request.decision.future.timeout(const Duration(seconds: 60), onTimeout: () => false);
-        requests.remove(request);
-        notifyListeners();
-        sendJson(socket, {'ok': approved});
-        await socket.flush();
-        if (!approved) return;
-        if (kind == 'text') {
-          final content = utf8.decode(await reader.readBytes(size));
-          await Clipboard.setData(ClipboardData(text: content));
-          sendJson(socket, {'stored': true});
+      existing.host = socket.remoteAddress.address;
+      existing.port = port;
+      sendJson(socket, {'status': existing.status == 'receiving' ? 'approved' : existing.status});
+      await socket.flush();
+      if (existing.status == 'approved') _retryQueue();
+      return;
+    }
+    if (requests.length >= 120) {
+      sendJson(socket, {'status': 'rejected'});
+      await socket.flush();
+      return;
+    }
+    final request = IncomingRequest(id: requestId, senderId: senderId, sender: sender,
+      host: socket.remoteAddress.address, port: port, token: token, kind: kind,
+      filename: filename, size: size, created: DateTime.now().millisecondsSinceEpoch);
+    inbox.insert(0, request);
+    _trimHistory();
+    await _save();
+    notifyListeners();
+    sendJson(socket, {'status': 'pending'});
+    await socket.flush();
+    try {
+      await onRequest?.call(request);
+    } catch (_) {}
+  }
+
+  Future<void> _handlePull(Socket socket, SocketReader reader, Map<String, dynamic> data) async {
+    final requestId = data['request'];
+    final token = data['token'];
+    final receiver = data['receiver'];
+    if (requestId is! String || token is! String || receiver is! String) {
+      throw const FormatException('Niepoprawne pobieranie');
+    }
+    final item = outbox.where((candidate) => candidate.id == requestId).firstOrNull;
+    if (item == null || item.token != token ||
+        (!item.peerId.startsWith('manual:') && item.peerId != receiver) ||
+        (item.peerId.startsWith('manual:') && socket.remoteAddress.address != item.host) ||
+        item.status == 'cancelled' || item.status == 'rejected' || item.status == 'done' ||
+        !_sending.add(item.id)) {
+      sendJson(socket, {'ok': false});
+      await socket.flush();
+      return;
+    }
+    try {
+      if (item.kind == 'file') {
+        final file = File(item.path);
+        if (!await file.exists() || await file.length() != item.size) {
+          item.lastError = 'Plik źródłowy został przeniesiony lub zmieniony';
+          item.status = 'error';
+          await _save();
+          notifyListeners();
+          sendJson(socket, {'ok': false});
           await socket.flush();
-          _record('Tekst od $sender skopiowany do schowka', true);
           return;
         }
-        final base = Platform.isAndroid ? await getApplicationDocumentsDirectory() : (await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory());
-        final folder = Directory('${base.path}${Platform.pathSeparator}Mochi');
-        await folder.create(recursive: true);
-        partial = File('${folder.path}${Platform.pathSeparator}.${randomId()}.part');
-        final output = partial.openWrite();
-        activity = '$sender → $filename';
+      }
+      item.status = 'sending';
+      item.lastError = '';
+      activity = 'Wysyłanie do ' + item.peerName + ': ' + (item.kind == 'file' ? item.filename : 'tekst');
+      progress = 0;
+      await _save();
+      notifyListeners();
+      try {
+        sendJson(socket, {'ok': true, 'size': item.size, 'kind': item.kind, 'filename': item.filename});
+        await socket.flush();
+        if (item.kind == 'text') {
+          socket.add(utf8.encode(item.text));
+          await socket.flush();
+        } else {
+          var sent = 0;
+          var lastUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+          await socket.addStream(File(item.path).openRead().map((chunk) {
+            sent += chunk.length;
+            final now = DateTime.now();
+            if (sent == item.size || now.difference(lastUpdate).inMilliseconds >= 150) {
+              progress = item.size == 0 ? 1 : sent / item.size;
+              lastUpdate = now;
+              notifyListeners();
+            }
+            return chunk;
+          }));
+          await socket.flush();
+        }
+        final response = await reader.readJson();
+        if (response['stored'] != true) throw StateError('Brak potwierdzenia zapisu');
+        item.status = 'done';
+        await _clearStaged(item);
+      } catch (e) {
+        item.status = 'waiting';
+        item.lastError = '$e';
+      } finally {
+        activity = null;
         progress = 0;
+        await _save();
         notifyListeners();
+      }
+    } finally {
+      _sending.remove(item.id);
+    }
+  }
+
+  Future<void> accept(IncomingRequest item, bool allow) async {
+    if (item.status != 'pending' && item.status != 'approved') return;
+    if (!allow) {
+      item.status = 'rejected';
+      await _save();
+      notifyListeners();
+      return;
+    }
+    item.status = 'approved';
+    item.lastError = '';
+    await _save();
+    notifyListeners();
+    _receive(item);
+  }
+
+  Future<void> retryReceive(IncomingRequest item) async {
+    if (item.status != 'approved') return;
+    _attempts.remove('pull:' + item.id);
+    await _receive(item);
+  }
+
+  Future<void> _receive(IncomingRequest item) async {
+    if (!started || item.status != 'approved' || !_receiving.add(item.id)) return;
+    Socket? socket;
+    SocketReader? reader;
+    File? partial;
+    item.status = 'receiving';
+    item.lastError = '';
+    activity = 'Odbieranie od ' + item.sender + ': ' + (item.kind == 'file' ? item.filename : 'tekst');
+    progress = 0;
+    await _save();
+    notifyListeners();
+    try {
+      final peer = _peers[item.senderId];
+      final host = peer != null && peer.online ? peer.host : item.host;
+      final port = peer != null && peer.online ? peer.port : item.port;
+      socket = await Socket.connect(host, port, timeout: const Duration(seconds: 4));
+      reader = SocketReader(socket.timeout(const Duration(minutes: 5)));
+      sendJson(socket, {
+        'v': protocolVersion, 'op': 'pull', 'request': item.id,
+        'token': item.token, 'receiver': id,
+      });
+      await socket.flush();
+      final reply = await reader.readJson();
+      if (reply['ok'] != true || reply['kind'] != item.kind || reply['size'] != item.size ||
+          (item.kind == 'file' && reply['filename'] != item.filename)) {
+        throw StateError('Nadawca nie udostępnia już tej przesyłki');
+      }
+      if (item.kind == 'text') {
+        item.text = utf8.decode(await reader.readBytes(item.size));
+        item.savedPath = '';
+      } else {
+        final base = Platform.isAndroid
+          ? await getApplicationDocumentsDirectory()
+          : (await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory());
+        final folder = Directory(base.path + '/Mochi');
+        await folder.create(recursive: true);
+        partial = File(folder.path + '/.' + randomId() + '.part');
+        final output = partial.openWrite();
         try {
           var lastUpdate = DateTime.fromMillisecondsSinceEpoch(0);
-          await reader.readFile(output, size, (received) {
+          await reader.readFile(output, item.size, (received) {
             final now = DateTime.now();
-            if (received == size || now.difference(lastUpdate).inMilliseconds >= 100) {
-              progress = size == 0 ? 1 : received / size;
+            if (received == item.size || now.difference(lastUpdate).inMilliseconds >= 150) {
+              progress = item.size == 0 ? 1 : received / item.size;
               lastUpdate = now;
               notifyListeners();
             }
@@ -311,60 +645,51 @@ class MochiService extends ChangeNotifier {
         } finally {
           await output.close();
         }
-        var finalPath = '';
         if (Platform.isAndroid) {
-          try {
-            final uri = await const MethodChannel('dev.mochi/transfer').invokeMethod<String>('publishToDownloads', {'source': partial.path, 'name': filename});
-            if (uri != null && uri.isNotEmpty) {
-              finalPath = 'Pobrane/$filename';
-              await partial.delete();
-              partial = null;
-            }
-          } catch (_) {}
-        }
-        if (finalPath.isEmpty) {
-          final dot = filename.lastIndexOf('.');
-          final stem = dot > 0 ? filename.substring(0, dot) : filename;
-          final ext = dot > 0 ? filename.substring(dot) : '';
-          var target = File('${folder.path}${Platform.pathSeparator}$filename');
+          final uri = await const MethodChannel('dev.mochi/transfer').invokeMethod<String>(
+            'publishToDownloads', {'source': partial.path, 'name': item.filename});
+          if (uri == null || uri.isEmpty) throw StateError('Nie zapisano pliku w Pobranych');
+          item.savedPath = uri;
+          await partial.delete();
+          partial = null;
+        } else {
+          final dot = item.filename.lastIndexOf('.');
+          final stem = dot > 0 ? item.filename.substring(0, dot) : item.filename;
+          final ext = dot > 0 ? item.filename.substring(dot) : '';
+          var target = File(folder.path + '/' + item.filename);
           var index = 1;
           while (await target.exists()) {
-            target = File('${folder.path}${Platform.pathSeparator}$stem ($index)$ext');
+            target = File(folder.path + '/' + stem + ' ($index)' + ext);
             index++;
           }
           await partial.rename(target.path);
           partial = null;
-          finalPath = target.path;
+          item.savedPath = target.path;
         }
+      }
+      item.status = 'received';
+      await _save();
+      try {
         sendJson(socket, {'stored': true});
         await socket.flush();
-        _record('Odebrano $filename od $sender: $finalPath', true);
-      } finally {
-        requests.remove(request);
-        notifyListeners();
-      }
+      } catch (_) {}
     } catch (e) {
-      _record('Błąd odbierania: $e', false);
+      item.status = 'approved';
+      item.lastError = '$e';
+      await _save();
     } finally {
       if (partial != null) {
-        try { await partial.delete(); } catch (_) {}
+        try {
+          await partial.delete();
+        } catch (_) {}
       }
+      socket?.destroy();
+      await reader?.close();
+      _receiving.remove(item.id);
       activity = null;
       progress = 0;
-      socket.destroy();
-      await reader?.close();
       notifyListeners();
     }
-  }
-
-  void accept(IncomingRequest request, bool allow) {
-    if (!request.decision.isCompleted) request.decision.complete(allow);
-  }
-
-  void _record(String message, bool success) {
-    events.insert(0, TransferEvent(message, success));
-    if (events.length > 30) events.removeLast();
-    notifyListeners();
   }
 
   @override

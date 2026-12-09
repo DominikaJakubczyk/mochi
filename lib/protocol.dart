@@ -6,7 +6,7 @@ import 'dart:typed_data';
 
 const discoveryPort = 45451;
 const transferPort = 45452;
-const protocolVersion = 1;
+const protocolVersion = 2;
 const maxHeaderBytes = 8192;
 const maxTextBytes = 65536;
 const maxFileBytes = 100 * 1024 * 1024 * 1024;
@@ -85,13 +85,18 @@ class SocketReader {
 
   Future<void> readFile(IOSink output, int size, void Function(int) onProgress) async {
     var remaining = size;
+    var buffered = 0;
     while (remaining > 0) {
       if (!await _load()) throw const FormatException('Niepełny plik');
       final length = min(remaining, _buffer.length - _position);
       output.add(_buffer.sublist(_position, _position + length));
       _position += length;
       remaining -= length;
-      if (remaining % (1024 * 1024) < length) await output.flush();
+      buffered += length;
+      if (buffered >= 4 * 1024 * 1024) {
+        await output.flush();
+        buffered = 0;
+      }
       onProgress(size - remaining);
     }
     await output.flush();
