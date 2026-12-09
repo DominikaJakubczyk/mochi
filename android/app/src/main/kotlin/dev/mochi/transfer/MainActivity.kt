@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.mochi/transfer").setMethodCallHandler { call, result ->
             when (call.method) {
+                "deviceName" -> result.success(Build.MODEL)
+
                 "needsLocalNetworkPermission" ->
                     result.success(Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37)
 

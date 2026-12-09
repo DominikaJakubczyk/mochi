@@ -57,7 +57,18 @@ class MochiService extends ChangeNotifier {
     try {
       _prefs ??= await SharedPreferences.getInstance();
       id = _prefs!.getString('device_id') ?? randomId();
-      name = _prefs!.getString('device_name') ?? Platform.localHostname;
+      final savedName = _prefs!.getString('device_name');
+      if (savedName != null) {
+        name = savedName;
+      } else if (Platform.isAndroid) {
+        try {
+          name = await const MethodChannel('dev.mochi/transfer').invokeMethod<String>('deviceName') ?? Platform.localHostname;
+        } catch (_) {
+          name = Platform.localHostname;
+        }
+      } else {
+        name = Platform.localHostname;
+      }
       await _prefs!.setString('device_id', id);
       favorites.clear();
       manualHosts.clear();

@@ -50,7 +50,6 @@ class _MochiHomeState extends State<MochiHome> {
   final service = MochiService();
   final notifications = FlutterLocalNotificationsPlugin();
   bool notificationReady = false;
-  int notificationId = 100;
 
   @override
   void initState() {
@@ -98,7 +97,7 @@ class _MochiHomeState extends State<MochiHome> {
     if (!notificationReady) return;
     try {
       await notifications.show(
-        id: notificationId++,
+        id: int.parse(request.id.substring(0, 7), radix: 16),
         title: '${request.sender} chce coś wysłać',
         body: request.kind == 'file' ? '${request.filename} • ${prettySize(request.size)}' : 'Wiadomość tekstowa',
         notificationDetails: const NotificationDetails(
@@ -226,6 +225,15 @@ class _MochiHomeState extends State<MochiHome> {
     );
   }
 
+  Future<void> _answer(IncomingRequest request, bool accept) async {
+    await service.accept(request, accept);
+    if (request.status != 'pending' && notificationReady) {
+      try {
+        await notifications.cancel(id: int.parse(request.id.substring(0, 7), radix: 16));
+      } catch (_) {}
+    }
+  }
+
   Widget _pending(IncomingRequest request) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: Container(
@@ -239,9 +247,9 @@ class _MochiHomeState extends State<MochiHome> {
           Padding(padding: const EdgeInsets.only(top: 8), child: Text(request.lastError, style: const TextStyle(color: Colors.deepOrange))),
         const SizedBox(height: 14),
         Row(children: [
-          Expanded(child: FilledButton.icon(onPressed: () => service.accept(request, true), icon: const Icon(Icons.check_rounded), label: const Text('Akceptuj'))),
+          Expanded(child: FilledButton.icon(onPressed: () => _answer(request, true), icon: const Icon(Icons.check_rounded), label: const Text('Akceptuj'))),
           const SizedBox(width: 8),
-          Expanded(child: OutlinedButton(onPressed: () => service.accept(request, false), child: const Text('Odrzuć'))),
+          Expanded(child: OutlinedButton(onPressed: () => _answer(request, false), child: const Text('Odrzuć'))),
         ]),
       ]),
     ),
