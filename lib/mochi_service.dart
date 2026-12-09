@@ -323,18 +323,19 @@ class MochiService extends ChangeNotifier {
     if (!started) return;
     final now = DateTime.now();
     final hosts = <String, Peer>{};
-    final onlineHosts = _peers.values.where((peer) => peer.online)
-      .map((peer) => peer.host).toSet();
     for (final peer in _peers.values) {
-      if (!onlineHosts.contains(peer.host) && (peer.manual || !peer.online)) {
-        hosts.putIfAbsent(peer.host, () => peer);
+      final current = hosts[peer.host];
+      if (current == null || (!current.online && peer.online)) {
+        hosts[peer.host] = peer;
       }
     }
     for (final peer in hosts.values) {
       if (_probing.length >= 3) break;
+      if (peer.online && now.difference(peer.seen).inSeconds < 9) continue;
       final last = _lastProbed[peer.host];
+      final interval = peer.online ? 10 : 24;
       if (_probing.contains(peer.host) ||
-          (last != null && now.difference(last).inSeconds < 24)) continue;
+          (last != null && now.difference(last).inSeconds < interval)) continue;
       _lastProbed[peer.host] = now;
       _probing.add(peer.host);
       _probePeer(peer).whenComplete(() => _probing.remove(peer.host));
