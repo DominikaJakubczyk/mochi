@@ -189,18 +189,21 @@ class HistoryPanel extends StatelessWidget {
   }
 
   List<Widget> _rows({int? limit}) {
-    final entries = <({int time, Widget widget})>[];
+    final entries = <({int time, Object item})>[];
     for (final item in service.outbox) {
-      entries.add((time: item.created, widget: _outgoing(item)));
+      entries.add((time: item.created, item: item));
     }
     for (final item in service.inbox) {
       if (item.status != 'pending') {
-        entries.add((time: item.created, widget: _incoming(item)));
+        entries.add((time: item.created, item: item));
       }
     }
     entries.sort((a, b) => b.time.compareTo(a.time));
-    final result = limit == null ? entries : entries.take(limit).toList();
-    return result.map((entry) => entry.widget).toList();
+    return entries.take(limit ?? entries.length).map((entry) => switch (entry.item) {
+      Outgoing item => _outgoing(item),
+      IncomingRequest item => _incoming(item),
+      _ => const SizedBox.shrink(),
+    }).toList();
   }
 
   void _all(BuildContext context) {
