@@ -54,10 +54,10 @@ class IncomingRequest {
   IncomingRequest({required this.id, required this.senderId, required this.sender,
     required this.host, required this.port, required this.token, required this.kind,
     required this.filename, required this.size, required this.created,
-    this.status = 'pending', this.text = '', this.savedPath = '', this.lastError = ''});
+    this.status = 'pending', this.text = '', this.savedPath = '', this.lastError = '', this.saveDirectory = ''});
 
   final String id, senderId, sender, token, kind, filename;
-  String host, status, text, savedPath, lastError;
+  String host, status, text, savedPath, lastError, saveDirectory;
   int port;
   final int size, created;
 
@@ -65,7 +65,7 @@ class IncomingRequest {
     'id': id, 'senderId': senderId, 'sender': sender, 'host': host,
     'port': port, 'token': token, 'kind': kind, 'filename': filename,
     'size': size, 'created': created, 'status': status,
-    'text': text, 'savedPath': savedPath, 'lastError': lastError,
+    'text': text, 'savedPath': savedPath, 'lastError': lastError, 'saveDirectory': saveDirectory,
   };
 
   factory IncomingRequest.fromJson(Map<String, dynamic> data) => IncomingRequest(
@@ -77,5 +77,6 @@ class IncomingRequest {
     status: data['status'] as String? ?? 'pending',
     text: data['text'] as String? ?? '', savedPath: data['savedPath'] as String? ?? '',
     lastError: data['lastError'] as String? ?? '',
+    saveDirectory: data['saveDirectory'] as String? ?? '',
   );
 }

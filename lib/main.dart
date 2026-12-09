@@ -119,23 +119,28 @@ class _MochiHomeState extends State<MochiHome> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value), behavior: SnackBarBehavior.floating));
   }
 
-  Future<void> _chooseFiles(Peer peer) async {
+  Future<void> _chooseFiles(Peer peer) => _chooseFilesTo([peer]);
+
+  Future<void> _chooseFilesTo(List<Peer> targets) async {
     try {
       final files = await openFiles();
       if (files.isEmpty) return;
-      await service.sendFiles(peer, files);
-      _message('Dodano do kolejki ${files.length} plików');
+      await service.sendFilesToPeers(targets, files);
+      _message('Dodano ${files.length * targets.length} przesyłek do kolejki');
     } catch (e) {
       _message('$e');
     }
   }
 
-  Future<void> _sendText(Peer peer) async {
+  Future<void> _sendText(Peer peer) => _sendTextTo([peer]);
+
+  Future<void> _sendTextTo(List<Peer> targets) async {
+    if (targets.isEmpty) return;
     final controller = TextEditingController();
     final value = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Tekst dla ${peer.name}'),
+        title: Text(targets.length == 1 ? 'Tekst dla ${targets.first.name}' : 'Tekst do ${targets.length} urządzeń'),
         content: SizedBox(width: 440, child: TextField(controller: controller, autofocus: true, minLines: 3, maxLines: 9, maxLength: 16000, decoration: const InputDecoration(hintText: 'Wpisz lub wklej tekst...'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
@@ -146,7 +151,7 @@ class _MochiHomeState extends State<MochiHome> {
     controller.dispose();
     if (value == null || value.trim().isEmpty) return;
     try {
-      await service.sendText(peer, value);
+      await service.sendTextToPeers(targets, value);
       _message('Wiadomość zapisana w kolejce');
     } catch (e) {
       _message('$e');
@@ -185,6 +190,14 @@ class _MochiHomeState extends State<MochiHome> {
     );
     controller.dispose();
     if (address != null && !await service.addManual(address)) _message('Podaj poprawny adres IPv4');
+  }
+
+  Future<void> _chooseSaveFolder({IncomingRequest? request}) async {
+    try {
+      await service.chooseSaveFolder(request: request);
+    } catch (e) {
+      _message('Nie można wybrać folderu: $e');
+    }
   }
 
   Widget _panel({required Widget child}) => Container(
@@ -243,6 +256,17 @@ class _MochiHomeState extends State<MochiHome> {
         Text('${request.sender} wysyła ${request.kind == 'file' ? 'plik' : 'tekst'}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ink)),
         const SizedBox(height: 4),
         Text(request.kind == 'file' ? '${request.filename} • ${prettySize(request.size)}' : 'Tekst • ${prettySize(request.size)}', maxLines: 3, overflow: TextOverflow.ellipsis),
+        if (request.kind == 'file')
+          Row(children: [
+            const Icon(Icons.folder_outlined, size: 18, color: lavender),
+            const SizedBox(width: 8),
+            Expanded(child: Text(service.locationNameFor(request.saveDirectory.isEmpty
+              ? service.saveDirectory : request.saveDirectory),
+              maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: ink))),
+            TextButton(onPressed: service.activity == null
+              ? () => _chooseSaveFolder(request: request) : null, child: const Text('Zmień')),
+          ]),
         if (request.lastError.isNotEmpty)
           Padding(padding: const EdgeInsets.only(top: 8), child: Text(request.lastError, style: const TextStyle(color: Colors.deepOrange))),
         const SizedBox(height: 14),
@@ -270,6 +294,19 @@ class _MochiHomeState extends State<MochiHome> {
         child: Center(child: Column(children: [Icon(Icons.wifi_tethering_rounded, color: lavender, size: 38), SizedBox(height: 8), Text('Szukam innych Mochi...', style: TextStyle(fontWeight: FontWeight.w700)), SizedBox(height: 6), Text('Uruchom aplikację na urządzeniu w tej samej sieci Wi-Fi.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54))])),
       )),
       ...service.peers.map(_device),
+      if (service.peers.length > 1)
+        _panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Row(children: [Icon(Icons.groups_rounded, color: lavender, size: 22), SizedBox(width: 10),
+            Expanded(child: Text('Wyślij do wszystkich', style: TextStyle(color: ink, fontWeight: FontWeight.w700)))]),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(child: FilledButton.icon(onPressed: () => _chooseFilesTo(service.peers),
+              icon: const Icon(Icons.file_upload_outlined, size: 18), label: const Text('Pliki'))),
+            const SizedBox(width: 10),
+            Expanded(child: OutlinedButton.icon(onPressed: () => _sendTextTo(service.peers),
+              icon: const Icon(Icons.content_copy_rounded, size: 18), label: const Text('Tekst'))),
+          ]),
+        ])),
       const Padding(padding: EdgeInsets.only(top: 5), child: Text('Urządzenie offline? Przesyłka poczeka w kolejce do uruchomienia Mochi.', style: TextStyle(color: Color(0xFF857895), fontSize: 12))),
     ]);
     final details = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -285,6 +322,24 @@ class _MochiHomeState extends State<MochiHome> {
         Row(children: [const Icon(Icons.devices_rounded, color: lavender), const SizedBox(width: 10), Expanded(child: Text(service.name.isEmpty ? 'Uruchamianie...' : service.name, style: const TextStyle(fontWeight: FontWeight.w600))), IconButton(tooltip: 'Zmień nazwę', onPressed: _rename, icon: const Icon(Icons.edit_rounded, size: 20))]),
         const SizedBox(height: 8),
         Row(children: [Icon(Icons.circle, size: 10, color: service.started ? const Color(0xFF65BA88) : Colors.redAccent), const SizedBox(width: 8), Text(service.started ? 'Widoczne w sieci lokalnej' : 'Niedostępne')]),
+        const SizedBox(height: 12),
+        Row(children: [
+          const Icon(Icons.folder_open_rounded, color: lavender, size: 20),
+          const SizedBox(width: 10),
+          Expanded(child: Text(service.saveLocationName, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: ink, fontSize: 12))),
+          TextButton(onPressed: service.activity == null ? _chooseSaveFolder : null,
+            child: const Text('Folder zapisu')),
+          if (service.saveDirectory.isNotEmpty)
+            IconButton(tooltip: 'Przywróć Pobrane / Mochi',
+              onPressed: service.activity == null ? () async {
+                try {
+                  await service.resetSaveFolder();
+                } catch (e) {
+                  _message('$e');
+                }
+              } : null, icon: const Icon(Icons.restart_alt_rounded, size: 20)),
+        ]),
         if (service.error != null) ...[
           Padding(padding: const EdgeInsets.only(top: 10), child: Text(service.error!, style: const TextStyle(color: Colors.red))),
           const SizedBox(height: 8),

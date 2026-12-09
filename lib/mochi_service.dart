@@ -18,6 +18,8 @@ class MochiService extends ChangeNotifier {
   String? error, activity;
   double progress = 0;
   bool started = false;
+  String saveDirectory = '';
+  static const _platform = MethodChannel('dev.mochi/transfer');
 
   final Map<String, Peer> _peers = {};
   final Set<String> favorites = {};
@@ -66,10 +68,24 @@ class MochiService extends ChangeNotifier {
         } catch (_) {
           name = Platform.localHostname;
         }
+      } else if (Platform.isMacOS) {
+        try {
+          name = await _platform.invokeMethod<String>('deviceName') ?? Platform.localHostname;
+        } catch (_) {
+          name = Platform.localHostname;
+        }
       } else {
         name = Platform.localHostname;
       }
       await _prefs!.setString('device_id', id);
+      saveDirectory = _prefs!.getString('save_directory') ?? '';
+      if (Platform.isMacOS) {
+        try {
+          saveDirectory = await _platform.invokeMethod<String>('getSaveFolder') ?? '';
+        } catch (_) {
+          saveDirectory = '';
+        }
+      }
       favorites.clear();
       manualHosts.clear();
       _peers.clear();
@@ -273,61 +289,106 @@ class MochiService extends ChangeNotifier {
     notifyListeners();
   }
 
+  String get saveLocationName => locationNameFor(saveDirectory);
+
+  String locationNameFor(String folder) {
+    if (folder.isEmpty) return 'Pobrane / Mochi';
+    if (Platform.isAndroid) {
+      final path = Uri.tryParse(folder)?.pathSegments.lastOrNull ?? '';
+      final segment = Uri.decodeComponent(path).split(':').last;
+      return segment.isEmpty ? 'Wybrany folder' : segment.replaceAll('/', ' / ');
+    }
+    return folder;
+  }
+
+  Future<bool> chooseSaveFolder({IncomingRequest? request}) async {
+    String? selected;
+    if (Platform.isAndroid || Platform.isMacOS) {
+      selected = await _platform.invokeMethod<String>('pickSaveFolder');
+    } else {
+      selected = await getDirectoryPath(confirmButtonText: 'Zapisz tutaj');
+    }
+    if (selected == null || selected.isEmpty) return false;
+    if (request != null) {
+      request.saveDirectory = selected;
+      request.lastError = '';
+      await _save();
+    } else {
+      saveDirectory = selected;
+      await _prefs?.setString('save_directory', selected);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> resetSaveFolder() async {
+    if (Platform.isMacOS) await _platform.invokeMethod<void>('clearSaveFolder');
+    saveDirectory = '';
+    await _prefs?.remove('save_directory');
+    notifyListeners();
+  }
+
   int get _pendingCount => outbox.where((item) =>
     item.status == 'waiting' || item.status == 'notified' || item.status == 'approved' || item.status == 'sending').length;
 
-  Future<void> sendText(Peer peer, String value) async {
+  Future<void> sendText(Peer peer, String value) => sendTextToPeers([peer], value);
+
+  Future<void> sendTextToPeers(List<Peer> targets, String value) async {
     final bytes = utf8.encode(value);
     if (bytes.isEmpty || bytes.length > maxTextBytes) throw const FormatException('Tekst może mieć maksymalnie 64 KB');
-    if (_pendingCount >= 150) throw StateError('Kolejka jest pełna');
-    outbox.insert(0, Outgoing(id: randomId(), peerId: peer.id, peerName: peer.name,
-      host: peer.host, port: peer.port, kind: 'text', filename: '', size: bytes.length,
-      token: randomId(), created: DateTime.now().millisecondsSinceEpoch, text: value));
+    if (targets.isEmpty) return;
+    if (_pendingCount + targets.length > 150) throw StateError('Kolejka jest pełna');
+    for (final peer in targets) {
+      outbox.insert(0, Outgoing(id: randomId(), peerId: peer.id, peerName: peer.name,
+        host: peer.host, port: peer.port, kind: 'text', filename: '', size: bytes.length,
+        token: randomId(), created: DateTime.now().millisecondsSinceEpoch, text: value));
+    }
     _trimHistory();
     await _save();
     notifyListeners();
     _retryQueue();
   }
 
-  Future<void> sendFiles(Peer peer, List<XFile> files) async {
-    for (final file in files) {
-      await _queueFile(peer, file);
-    }
-  }
+  Future<void> sendFiles(Peer peer, List<XFile> files) => sendFilesToPeers([peer], files);
 
-  Future<void> _queueFile(Peer peer, XFile file) async {
-    final size = await file.length();
-    if (size > maxFileBytes) throw const FormatException('Plik jest zbyt duży');
-    if (_pendingCount >= 150) throw StateError('Kolejka jest pełna');
-    final itemId = randomId();
-    var path = file.path;
-    var staged = false;
-    if (Platform.isAndroid) {
-      final base = await getApplicationDocumentsDirectory();
-      final directory = Directory(base.path + '/Mochi/outbox');
-      await directory.create(recursive: true);
-      final temporary = File(directory.path + '/$itemId.part');
-      final target = File(directory.path + '/$itemId');
-      final output = temporary.openWrite();
-      try {
-        await output.addStream(file.openRead());
-        await output.close();
-        await temporary.rename(target.path);
-      } catch (_) {
-        await output.close();
-        if (await temporary.exists()) await temporary.delete();
-        rethrow;
+  Future<void> sendFilesToPeers(List<Peer> targets, List<XFile> files) async {
+    if (targets.isEmpty || files.isEmpty) return;
+    if (_pendingCount + targets.length * files.length > 150) throw StateError('Kolejka jest pełna');
+    for (final file in files) {
+      final size = await file.length();
+      if (size > maxFileBytes) throw const FormatException('Plik jest zbyt duży');
+      var path = file.path;
+      var staged = false;
+      if (Platform.isAndroid) {
+        final base = await getApplicationDocumentsDirectory();
+        final directory = Directory(base.path + '/Mochi/outbox');
+        await directory.create(recursive: true);
+        final key = randomId();
+        final temporary = File(directory.path + '/$key.part');
+        final target = File(directory.path + '/$key');
+        final output = temporary.openWrite();
+        try {
+          await output.addStream(file.openRead());
+          await output.close();
+          await temporary.rename(target.path);
+        } catch (_) {
+          await output.close();
+          if (await temporary.exists()) await temporary.delete();
+          rethrow;
+        }
+        path = target.path;
+        staged = true;
       }
-      path = target.path;
-      staged = true;
+      for (final peer in targets) {
+        outbox.insert(0, Outgoing(id: randomId(), peerId: peer.id, peerName: peer.name,
+          host: peer.host, port: peer.port, kind: 'file', filename: safeName(file.name),
+          size: size, token: randomId(), created: DateTime.now().millisecondsSinceEpoch,
+          path: path, staged: staged));
+      }
+      await _save();
+      notifyListeners();
     }
-    outbox.insert(0, Outgoing(id: itemId, peerId: peer.id, peerName: peer.name,
-      host: peer.host, port: peer.port, kind: 'file', filename: safeName(file.name),
-      size: size, token: randomId(), created: DateTime.now().millisecondsSinceEpoch,
-      path: path, staged: staged));
     _trimHistory();
-    await _save();
-    notifyListeners();
     _retryQueue();
   }
 
@@ -342,7 +403,7 @@ class MochiService extends ChangeNotifier {
     if (previous.path.isEmpty || !await File(previous.path).exists()) {
       throw StateError('Plik nie jest już dostępny. Wybierz go ponownie.');
     }
-    await _queueFile(peer, XFile(previous.path, name: previous.filename));
+    await sendFiles(peer, [XFile(previous.path, name: previous.filename)]);
   }
 
   Future<void> cancel(Outgoing item) async {
@@ -356,6 +417,10 @@ class MochiService extends ChangeNotifier {
 
   Future<void> _clearStaged(Outgoing item) async {
     if (!item.staged || item.path.isEmpty) return;
+    if (outbox.any((other) => !identical(other, item) && other.staged &&
+      other.path == item.path &&
+      (other.status == 'waiting' || other.status == 'notified' ||
+       other.status == 'approved' || other.status == 'sending'))) return;
     try {
       final file = File(item.path);
       if (await file.exists()) await file.delete();
@@ -705,7 +770,7 @@ class MochiService extends ChangeNotifier {
       _notifyDecision(item);
       return;
     }
-    if (Platform.isAndroid && item.kind == 'file') {
+    if (Platform.isAndroid && item.kind == 'file' && item.saveDirectory.isEmpty && saveDirectory.isEmpty) {
       try {
         final granted = await const MethodChannel('dev.mochi/transfer')
             .invokeMethod<bool>('ensureDownloadPermission') ?? false;
@@ -720,6 +785,7 @@ class MochiService extends ChangeNotifier {
         return;
       }
     }
+    item.saveDirectory = item.saveDirectory.isNotEmpty ? item.saveDirectory : saveDirectory;
     item.status = 'approved';
     item.lastError = '';
     await _save();
@@ -769,7 +835,9 @@ class MochiService extends ChangeNotifier {
         final base = Platform.isAndroid
           ? await getApplicationDocumentsDirectory()
           : (await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory());
-        final folder = Directory(base.path + '/Mochi');
+        final folder = Platform.isAndroid
+          ? Directory(base.path + '/Mochi')
+          : Directory(item.saveDirectory.isEmpty ? base.path + '/Mochi' : item.saveDirectory);
         await folder.create(recursive: true);
         partial = File(folder.path + '/.' + randomId() + '.part');
         final output = partial.openWrite();
@@ -788,7 +856,8 @@ class MochiService extends ChangeNotifier {
         }
         if (Platform.isAndroid) {
           final uri = await const MethodChannel('dev.mochi/transfer').invokeMethod<String>(
-            'publishToDownloads', {'source': partial.path, 'name': item.filename});
+            'publishToDownloads', {'source': partial.path, 'name': item.filename,
+              'treeUri': item.saveDirectory});
           if (uri == null || uri.isEmpty) throw StateError('Nie zapisano pliku w Pobranych');
           item.savedPath = uri;
           await partial.delete();

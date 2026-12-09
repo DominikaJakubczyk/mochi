@@ -128,10 +128,10 @@ class HistoryPanel extends StatelessWidget {
       Text(_date(item.created), style: const TextStyle(color: Colors.black45, fontSize: 11)),
       Wrap(alignment: WrapAlignment.end, spacing: 4, children: [
         if (isText)
-          IconButton(onPressed: () async {
+          TextButton.icon(onPressed: () async {
             await Clipboard.setData(ClipboardData(text: item.text));
-            onMessage('Skopiowano');
-          }, tooltip: 'Kopiuj tekst', icon: const Icon(Icons.copy_rounded, size: 19)),
+            onMessage('Skopiowano całą wiadomość');
+          }, icon: const Icon(Icons.copy_rounded, size: 17), label: const Text('Kopiuj całość')),
         if (active || item.status == 'error')
           TextButton(onPressed: () => service.cancel(item), child: const Text('Anuluj')),
         if (item.status != 'sending' && item.status != 'waiting' && item.status != 'notified' && item.status != 'approved')
@@ -178,10 +178,10 @@ class HistoryPanel extends StatelessWidget {
         if (item.status == 'approved')
           TextButton(onPressed: () => service.retryReceive(item), child: const Text('Spróbuj teraz')),
         if (isText && item.status == 'received') ...[
-          IconButton(onPressed: () async {
+          TextButton.icon(onPressed: () async {
             await Clipboard.setData(ClipboardData(text: item.text));
-            onMessage('Skopiowano');
-          }, tooltip: 'Kopiuj tekst', icon: const Icon(Icons.copy_rounded, size: 19)),
+            onMessage('Skopiowano całą wiadomość');
+          }, icon: const Icon(Icons.copy_rounded, size: 17), label: const Text('Kopiuj całość')),
           TextButton(onPressed: () => _sendBack(item), child: const Text('Wyślij ponownie')),
         ],
       ]),

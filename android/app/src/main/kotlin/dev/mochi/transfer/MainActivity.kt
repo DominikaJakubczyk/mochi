@@ -1,10 +1,14 @@
 package dev.mochi.transfer
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -16,13 +20,34 @@ import java.net.URLConnection
 
 class MainActivity : FlutterActivity() {
     private var storagePermissionResult: MethodChannel.Result? = null
+    private var folderSelectionResult: MethodChannel.Result? = null
     private val storagePermissionRequestCode = 7401
+    private val folderSelectionRequestCode = 7402
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == storagePermissionRequestCode) {
             storagePermissionResult?.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             storagePermissionResult = null
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != folderSelectionRequestCode) return
+        val callback = folderSelectionResult ?: return
+        folderSelectionResult = null
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            callback.success(null)
+            return
+        }
+        try {
+            val uri = data.data!!
+            val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            contentResolver.takePersistableUriPermission(uri, flags)
+            callback.success(uri.toString())
+        } catch (e: Exception) {
+            callback.error("FOLDER_ACCESS", e.message, null)
         }
     }
 
@@ -34,6 +59,25 @@ class MainActivity : FlutterActivity() {
 
                 "needsLocalNetworkPermission" ->
                     result.success(Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37)
+
+                "pickSaveFolder" -> {
+                    if (folderSelectionResult != null) {
+                        result.error("FOLDER_IN_PROGRESS", "Trwa wybór folderu", null)
+                    } else {
+                        folderSelectionResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                            }
+                            startActivityForResult(intent, folderSelectionRequestCode)
+                        } catch (e: Exception) {
+                            folderSelectionResult = null
+                            result.error("FOLDER_ACCESS", e.message, null)
+                        }
+                    }
+                }
 
                 "ensureDownloadPermission" -> {
                     if (Build.VERSION.SDK_INT >= 29 || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
@@ -49,16 +93,54 @@ class MainActivity : FlutterActivity() {
                 "publishToDownloads" -> {
                     val source = call.argument<String>("source")
                     val name = call.argument<String>("name")?.replace('\\', '/')?.substringAfterLast('/')
-                    if (source.isNullOrEmpty() || name.isNullOrBlank() || name == "." || name == ".." || name.length > 255) {
+                    val folder = call.argument<String>("treeUri") ?: ""
+                    if (source.isNullOrEmpty() || name.isNullOrBlank() || name == "." || name == ".." ||
+                        name.length > 255 || name.any { it.code < 32 }) {
                         result.error("BAD_ARGUMENTS", "Brak pliku lub poprawnej nazwy", null)
-                    } else if (Build.VERSION.SDK_INT < 29 &&
-                        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-                    ) {
+                    } else if (folder.isEmpty() && Build.VERSION.SDK_INT < 29 &&
+                        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                         result.error("PERMISSION_DENIED", "Brak uprawnienia do zapisu w Pobranych", null)
                     } else {
                         Thread {
                             try {
-                                val saved = if (Build.VERSION.SDK_INT >= 29) {
+                                val saved = if (folder.isNotEmpty()) {
+                                    val treeUri = Uri.parse(folder)
+                                    if (contentResolver.persistedUriPermissions.none {
+                                            it.uri == treeUri && it.isWritePermission
+                                        }) throw IllegalStateException("Wybierz ponownie folder do zapisu")
+
+                                    val parentId = DocumentsContract.getTreeDocumentId(treeUri)
+                                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+                                    val existing = mutableSetOf<String>()
+                                    contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                                        null, null, null)?.use { cursor ->
+                                        while (cursor.moveToNext()) existing.add(cursor.getString(0))
+                                    }
+                                    val dot = name.lastIndexOf('.')
+                                    val base = if (dot > 0) name.substring(0, dot) else name
+                                    val ext = if (dot > 0) name.substring(dot) else ""
+                                    var candidate = name
+                                    var index = 1
+                                    while (existing.contains(candidate)) {
+                                        candidate = "$base ($index)$ext"
+                                        index++
+                                    }
+                                    val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                                    val mime = URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
+                                    val uri = DocumentsContract.createDocument(contentResolver, parent, mime, candidate)
+                                        ?: throw IllegalStateException("Nie można utworzyć pliku w wybranym folderze")
+                                    try {
+                                        FileInputStream(File(source)).use { input ->
+                                            contentResolver.openOutputStream(uri, "w")!!.use { output ->
+                                                input.copyTo(output, 262144)
+                                            }
+                                        }
+                                        uri.toString()
+                                    } catch (e: Exception) {
+                                        DocumentsContract.deleteDocument(contentResolver, uri)
+                                        throw e
+                                    }
+                                } else if (Build.VERSION.SDK_INT >= 29) {
                                     val values = ContentValues().apply {
                                         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                                         put(MediaStore.MediaColumns.MIME_TYPE, URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream")
@@ -93,13 +175,13 @@ class MainActivity : FlutterActivity() {
                                                 input.copyTo(output, 262144)
                                             }
                                         }
-                                        val extensionIndex = name.lastIndexOf('.')
-                                        val base = if (extensionIndex > 0) name.substring(0, extensionIndex) else name
-                                        val extension = if (extensionIndex > 0) name.substring(extensionIndex) else ""
+                                        val dot = name.lastIndexOf('.')
+                                        val base = if (dot > 0) name.substring(0, dot) else name
+                                        val ext = if (dot > 0) name.substring(dot) else ""
                                         var index = 0
                                         var target: File
                                         do {
-                                            val nextName = if (index == 0) name else "$base ($index)$extension"
+                                            val nextName = if (index == 0) name else "$base ($index)$ext"
                                             target = File(directory, nextName)
                                             index++
                                         } while (target.exists())

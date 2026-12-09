@@ -80,10 +80,14 @@ for filename in ('DebugProfile.entitlements', 'Release.entitlements'):
     if entitlements.exists():
         with entitlements.open('rb') as f:
             values = plistlib.load(f)
-        for key in ('com.apple.security.network.client', 'com.apple.security.network.server', 'com.apple.security.files.user-selected.read-write', 'com.apple.security.files.downloads.read-write'):
+        for key in ('com.apple.security.network.client', 'com.apple.security.network.server', 'com.apple.security.files.user-selected.read-write', 'com.apple.security.files.downloads.read-write', 'com.apple.security.files.bookmarks.app-scope'):
             values[key] = True
         with entitlements.open('wb') as f:
             plistlib.dump(values, f, sort_keys=False)
+
+macos_window = root / 'macos/Runner/MainFlutterWindow.swift'
+if macos_window.exists():
+    macos_window.write_text((root / 'tool/MainFlutterWindow.swift').read_text())
 
 project = root / 'macos/Runner.xcodeproj/project.pbxproj'
 if project.exists():
