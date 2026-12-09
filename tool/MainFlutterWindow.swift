@@ -64,8 +64,9 @@ class MainFlutterWindow: NSWindow {
             result(FlutterError(code: "FOLDER_ACCESS", message: "Nie można zapamiętać folderu", details: nil))
             return
           }
-          self.rememberFolder(url, bookmark: data)
-          if !requestSpecific {
+          if requestSpecific {
+            self.rememberFolder(url, bookmark: data)
+          } else {
             if self.folderScopeStarted { self.saveFolder?.stopAccessingSecurityScopedResource() }
             self.saveFolder = url
             self.folderScopeStarted = url.startAccessingSecurityScopedResource()
@@ -78,12 +79,13 @@ class MainFlutterWindow: NSWindow {
       }
     }
     _ = restoreFolder()
-    if let folder = saveFolder,
-       let bookmark = UserDefaults.standard.data(forKey: "mochi.saveFolderBookmark") {
-      rememberFolder(folder, bookmark: bookmark)
-    }
     restoreExtraFolders()
     super.awakeFromNib()
+  }
+
+  deinit {
+    if folderScopeStarted { saveFolder?.stopAccessingSecurityScopedResource() }
+    for folder in extraFolders.values { folder.stopAccessingSecurityScopedResource() }
   }
 
   private func rememberFolder(_ url: URL, bookmark: Data) {
