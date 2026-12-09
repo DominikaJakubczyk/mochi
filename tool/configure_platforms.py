@@ -6,60 +6,58 @@ import xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parents[1]
 android = root / 'android/app/src/main/AndroidManifest.xml'
-if not android.exists():
-    raise SystemExit('Najpierw uruchom flutter create')
+if android.exists():
+    ns = 'http://schemas.android.com/apk/res/android'
+    ET.register_namespace('android', ns)
+    tree = ET.parse(android)
+    manifest = tree.getroot()
+    required = (
+        'android.permission.INTERNET',
+        'android.permission.ACCESS_NETWORK_STATE',
+        'android.permission.ACCESS_WIFI_STATE',
+        'android.permission.POST_NOTIFICATIONS',
+        'android.permission.ACCESS_LOCAL_NETWORK',
+    )
+    existing = {n.get(f'{{{ns}}}name') for n in manifest.findall('uses-permission')}
+    for permission in required:
+        if permission not in existing:
+            item = ET.Element('uses-permission')
+            item.set(f'{{{ns}}}name', permission)
+            manifest.insert(0, item)
+    application = manifest.find('application')
+    if application is not None:
+        application.set(f'{{{ns}}}label', 'Mochi')
+        activity = application.find('activity')
+        if activity is not None:
+            activity.set(f'{{{ns}}}name', 'dev.mochi.transfer.MainActivity')
+    tree.write(android, encoding='utf-8', xml_declaration=True)
 
-ns = 'http://schemas.android.com/apk/res/android'
-ET.register_namespace('android', ns)
-tree = ET.parse(android)
-manifest = tree.getroot()
-required = (
-    'android.permission.INTERNET',
-    'android.permission.ACCESS_NETWORK_STATE',
-    'android.permission.ACCESS_WIFI_STATE',
-    'android.permission.POST_NOTIFICATIONS',
-    'android.permission.ACCESS_LOCAL_NETWORK',
-)
-existing = {n.get(f'{{{ns}}}name') for n in manifest.findall('uses-permission')}
-for permission in required:
-    if permission not in existing:
-        item = ET.Element('uses-permission')
-        item.set(f'{{{ns}}}name', permission)
-        manifest.insert(0, item)
-application = manifest.find('application')
-if application is not None:
-    application.set(f'{{{ns}}}label', 'Mochi')
-    activity = application.find('activity')
-    if activity is not None:
-        activity.set(f'{{{ns}}}name', 'dev.mochi.transfer.MainActivity')
-tree.write(android, encoding='utf-8', xml_declaration=True)
-
-for filename in ('build.gradle.kts', 'build.gradle'):
-    gradle = root / 'android/app' / filename
-    if not gradle.exists():
-        continue
-    text = gradle.read_text()
-    if filename.endswith('.kts'):
-        text = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "dev.mochi.transfer"', text)
-        text = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "dev.mochi.transfer"', text)
-        text = re.sub(r'compileSdk\s*=\s*[^\n]+', 'compileSdk = 37', text)
-        text = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 29', text)
-        text = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 37', text)
-        if 'isCoreLibraryDesugaringEnabled' not in text:
-            text = text.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
-        if 'coreLibraryDesugaring(' not in text:
-            text += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")\n}\n'
-    else:
-        text = re.sub(r'namespace\s+"[^"]+"', 'namespace "dev.mochi.transfer"', text)
-        text = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "dev.mochi.transfer"', text)
-        text = re.sub(r'compileSdk\s+[^\n]+', 'compileSdk 37', text)
-        text = re.sub(r'minSdk\s+[^\n]+', 'minSdk 29', text)
-        text = re.sub(r'targetSdk\s+[^\n]+', 'targetSdk 37', text)
-        if 'coreLibraryDesugaringEnabled true' not in text:
-            text = text.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
-        if 'coreLibraryDesugaring ' not in text:
-            text += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'\n}\n"
-    gradle.write_text(text)
+    for filename in ('build.gradle.kts', 'build.gradle'):
+        gradle = root / 'android/app' / filename
+        if not gradle.exists():
+            continue
+        text = gradle.read_text()
+        if filename.endswith('.kts'):
+            text = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "dev.mochi.transfer"', text)
+            text = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "dev.mochi.transfer"', text)
+            text = re.sub(r'compileSdk\s*=\s*[^\n]+', 'compileSdk = 37', text)
+            text = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 29', text)
+            text = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 37', text)
+            if 'isCoreLibraryDesugaringEnabled' not in text:
+                text = text.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+            if 'coreLibraryDesugaring(' not in text:
+                text += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")\n}\n'
+        else:
+            text = re.sub(r'namespace\s+"[^"]+"', 'namespace "dev.mochi.transfer"', text)
+            text = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "dev.mochi.transfer"', text)
+            text = re.sub(r'compileSdk\s+[^\n]+', 'compileSdk 37', text)
+            text = re.sub(r'minSdk\s+[^\n]+', 'minSdk 29', text)
+            text = re.sub(r'targetSdk\s+[^\n]+', 'targetSdk 37', text)
+            if 'coreLibraryDesugaringEnabled true' not in text:
+                text = text.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
+            if 'coreLibraryDesugaring ' not in text:
+                text += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'\n}\n"
+        gradle.write_text(text)
 
 old_activity = root / 'android/app/src/main/kotlin/dev/mochi/mochi/MainActivity.kt'
 if old_activity.exists():
