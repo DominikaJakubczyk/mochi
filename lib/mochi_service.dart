@@ -106,6 +106,7 @@ class MochiService extends ChangeNotifier {
       favorites.addAll(_prefs!.getStringList('favorites') ?? []);
       manualHosts.addAll(_prefs!.getStringList('manual_hosts') ?? []);
       _loadSaved();
+      await _validateStaged();
       await _cleanStaging();
       _server = await ServerSocket.bind(InternetAddress.anyIPv4, transferPort);
       _server!.listen(_handleConnection, onError: (Object value) {
@@ -173,6 +174,21 @@ class MochiService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _validateStaged() async {
+    var changed = false;
+    for (final item in outbox) {
+      if (!item.staged || (item.status != 'waiting' &&
+          item.status != 'notified' && item.status != 'approved')) continue;
+      try {
+        if (item.path.isNotEmpty && await File(item.path).length() == item.size) continue;
+      } catch (_) {}
+      item.status = 'error';
+      item.lastError = 'Plik nie jest już dostępny. Wybierz go ponownie.';
+      changed = true;
+    }
+    if (changed) await _save();
+  }
+
   Future<void> _cleanStaging() async {
     if (!Platform.isAndroid && !Platform.isMacOS) return;
     try {
@@ -183,7 +199,8 @@ class MochiService extends ChangeNotifier {
       if (await directory.exists()) {
         final active = outbox.where((item) => item.staged &&
           (item.status == 'waiting' || item.status == 'notified' ||
-           item.status == 'approved' || item.status == 'sending'))
+           item.status == 'approved' || item.status == 'sending' ||
+           item.status == 'error'))
           .map((item) => item.path).toSet();
         await for (final entry in directory.list(followLinks: false)) {
           if (entry is! File || active.contains(entry.path)) continue;
@@ -565,7 +582,11 @@ class MochiService extends ChangeNotifier {
       await sendText(peer, previous.text);
       return;
     }
-    if (previous.path.isEmpty || !await File(previous.path).exists()) {
+    try {
+      if (previous.path.isEmpty || await File(previous.path).length() != previous.size) {
+        throw StateError('Plik nie jest już dostępny. Wybierz go ponownie.');
+      }
+    } on FileSystemException {
       throw StateError('Plik nie jest już dostępny. Wybierz go ponownie.');
     }
     await sendFiles(peer, [XFile(previous.path, name: previous.filename)]);
@@ -1048,7 +1069,9 @@ class MochiService extends ChangeNotifier {
               'treeUri': item.saveDirectory});
           if (uri == null || uri.isEmpty) throw StateError('Nie zapisano pliku w Pobranych');
           item.savedPath = uri;
-          await partial.delete();
+          try {
+            await partial.delete();
+          } catch (_) {}
           partial = null;
         } else {
           final dot = item.filename.lastIndexOf('.');
