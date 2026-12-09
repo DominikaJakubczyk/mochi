@@ -179,18 +179,31 @@ class MochiService extends ChangeNotifier {
         ? await getApplicationSupportDirectory()
         : await getApplicationDocumentsDirectory();
       final directory = Directory(base.path + '/Mochi/outbox');
-      if (!await directory.exists()) return;
-      final active = outbox.where((item) => item.staged &&
-        (item.status == 'waiting' || item.status == 'notified' ||
-         item.status == 'approved' || item.status == 'sending'))
-        .map((item) => item.path).toSet();
-      await for (final entry in directory.list(followLinks: false)) {
-        if (entry is! File || active.contains(entry.path)) continue;
-        final name = entry.uri.pathSegments.last;
-        if (!RegExp(r'^[a-f0-9]{32}(\.part)?$').hasMatch(name)) continue;
-        try {
-          await entry.delete();
-        } catch (_) {}
+      if (await directory.exists()) {
+        final active = outbox.where((item) => item.staged &&
+          (item.status == 'waiting' || item.status == 'notified' ||
+           item.status == 'approved' || item.status == 'sending'))
+          .map((item) => item.path).toSet();
+        await for (final entry in directory.list(followLinks: false)) {
+          if (entry is! File || active.contains(entry.path)) continue;
+          final name = entry.uri.pathSegments.last;
+          if (!RegExp(r'^[a-f0-9]{32}(\.part)?$').hasMatch(name)) continue;
+          try {
+            await entry.delete();
+          } catch (_) {}
+        }
+      }
+      if (Platform.isAndroid) {
+        final incoming = Directory(base.path + '/Mochi');
+        if (await incoming.exists()) {
+          await for (final entry in incoming.list(followLinks: false)) {
+            if (entry is! File) continue;
+            if (!RegExp(r'^\.[a-f0-9]{32}\.part$').hasMatch(entry.uri.pathSegments.last)) continue;
+            try {
+              await entry.delete();
+            } catch (_) {}
+          }
+        }
       }
     } catch (_) {}
   }
