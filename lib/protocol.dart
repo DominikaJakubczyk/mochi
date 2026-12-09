@@ -13,6 +13,15 @@ const maxFileBytes = 100 * 1024 * 1024 * 1024;
 
 final _random = Random.secure();
 
+bool isLocalAddress(InternetAddress address) {
+  if (address.type != InternetAddressType.IPv4) return false;
+  final bytes = address.rawAddress;
+  final a = bytes[0], b = bytes[1];
+  return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) ||
+    (a == 192 && b == 168) || (a == 169 && b == 254) ||
+    (a == 100 && b >= 64 && b <= 127);
+}
+
 String randomId() => List.generate(16, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
 
 String safeName(String value) {

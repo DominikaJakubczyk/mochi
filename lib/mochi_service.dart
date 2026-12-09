@@ -25,7 +25,8 @@ class MochiService extends ChangeNotifier {
   final List<Outgoing> outbox = [];
   final List<IncomingRequest> inbox = [];
   final Set<String> _offering = {}, _receiving = {}, _sending = {};
-  final Map<String, DateTime> _attempts = {};
+  final Set<Socket> _connections = {};
+  final Map<String, DateTime> _attempts = {}, _peerFailures = {};
   RawDatagramSocket? _discovery;
   ServerSocket? _server;
   StreamSubscription<RawSocketEvent>? _subscription;
@@ -162,6 +163,10 @@ class MochiService extends ChangeNotifier {
     _discovery = null;
     await _server?.close();
     _server = null;
+    for (final socket in _connections.toList()) {
+      socket.destroy();
+    }
+    _connections.clear();
     started = false;
     notifyListeners();
   }
@@ -190,7 +195,7 @@ class MochiService extends ChangeNotifier {
     while ((datagram = _discovery?.receive()) != null) {
       final data = datagram!;
       try {
-        if (data.data.length > 1024) continue;
+        if (data.data.length > 1024 || !isLocalAddress(data.address)) continue;
         final json = jsonDecode(utf8.decode(data.data));
         if (json is! Map<String, dynamic> || json['app'] != 'mochi' || json['v'] != protocolVersion) continue;
         final peerId = json['id'];
@@ -235,8 +240,7 @@ class MochiService extends ChangeNotifier {
 
   Future<bool> addManual(String host) async {
     final address = InternetAddress.tryParse(host.trim());
-    if (address == null || address.type != InternetAddressType.IPv4 ||
-        address.isLoopback || address.isMulticast) return false;
+    if (address == null || !isLocalAddress(address) || address.isLoopback || address.isMulticast) return false;
     if (!manualHosts.contains(address.address)) manualHosts.add(address.address);
     final key = 'manual:' + address.address;
     _peers[key] = Peer(id: key, name: address.address, platform: 'unknown',
@@ -259,7 +263,7 @@ class MochiService extends ChangeNotifier {
   }
 
   int get _pendingCount => outbox.where((item) =>
-    item.status == 'waiting' || item.status == 'notified' || item.status == 'sending').length;
+    item.status == 'waiting' || item.status == 'notified' || item.status == 'approved' || item.status == 'sending').length;
 
   Future<void> sendText(Peer peer, String value) async {
     final bytes = utf8.encode(value);
@@ -333,6 +337,7 @@ class MochiService extends ChangeNotifier {
   Future<void> cancel(Outgoing item) async {
     if (item.status == 'sending' || item.status == 'done') return;
     item.status = 'cancelled';
+    _notifyCancel(item);
     await _clearStaged(item);
     await _save();
     notifyListeners();
@@ -352,19 +357,26 @@ class MochiService extends ChangeNotifier {
     for (final item in outbox) {
       if (_offering.length >= 3) break;
       if (item.status != 'waiting' && item.status != 'notified') continue;
+      final failed = _peerFailures[item.peerId];
+      if (failed != null && now.difference(failed).inSeconds < 20) continue;
       final last = _attempts[item.id];
-      if (_offering.contains(item.id) || (last != null && now.difference(last).inSeconds < 14)) continue;
+      final delay = item.status == 'notified' ? 90 : 14;
+      if (_offering.contains(item.id) || (last != null && now.difference(last).inSeconds < delay)) continue;
       final peer = _peers[item.peerId];
       if (peer != null && !peer.online && !peer.manual) continue;
       _attempts[item.id] = now;
       _offering.add(item.id);
-      _offer(item, peer).whenComplete(() => _offering.remove(item.id));
+      _offer(item, peer).whenComplete(() {
+        _offering.remove(item.id);
+        _retryQueue();
+      });
     }
     for (final item in inbox) {
       if (item.status != 'approved' || _receiving.contains(item.id)) continue;
       final last = _attempts['pull:' + item.id];
       if (last != null && now.difference(last).inSeconds < 14) continue;
       final peer = _peers[item.senderId];
+      if (peer != null && !peer.online && !peer.manual) continue;
       if (peer != null && peer.online) {
         item.host = peer.host;
         item.port = peer.port;
@@ -392,21 +404,26 @@ class MochiService extends ChangeNotifier {
       final response = await reader.readJson();
       if (item.status == 'cancelled' || item.status == 'done' || item.status == 'sending') return;
       final status = response['status'];
+      if (item.status == 'approved' && status == 'pending') return;
       if (status == 'rejected') {
         item.status = 'rejected';
         await _clearStaged(item);
       } else if (status == 'received') {
         item.status = 'done';
         await _clearStaged(item);
-      } else if (status == 'pending' || status == 'approved') {
+      } else if (status == 'pending') {
         item.status = 'notified';
+      } else if (status == 'approved') {
+        item.status = 'approved';
       } else {
         return;
       }
+      _peerFailures.remove(item.peerId);
       item.lastError = '';
       await _save();
       notifyListeners();
     } catch (_) {
+      _peerFailures[item.peerId] = DateTime.now();
       if (item.status == 'notified') {
         item.status = 'waiting';
         await _save();
@@ -419,6 +436,15 @@ class MochiService extends ChangeNotifier {
   }
 
   Future<void> _handleConnection(Socket socket) async {
+    if (!isLocalAddress(socket.remoteAddress)) {
+      socket.destroy();
+      return;
+    }
+    if (_connections.length >= 24) {
+      socket.destroy();
+      return;
+    }
+    _connections.add(socket);
     SocketReader? reader;
     try {
       reader = SocketReader(socket.timeout(const Duration(minutes: 5)));
@@ -428,6 +454,10 @@ class MochiService extends ChangeNotifier {
         await _handleOffer(socket, message);
       } else if (message['op'] == 'pull') {
         await _handlePull(socket, reader, message);
+      } else if (message['op'] == 'decision') {
+        await _handleDecision(socket, message);
+      } else if (message['op'] == 'cancel') {
+        await _handleCancel(socket, message);
       } else {
         throw const FormatException('Niepoprawna operacja');
       }
@@ -438,6 +468,7 @@ class MochiService extends ChangeNotifier {
       } catch (_) {}
     } finally {
       socket.destroy();
+      _connections.remove(socket);
       await reader?.close();
     }
   }
@@ -464,6 +495,7 @@ class MochiService extends ChangeNotifier {
     }
     final filename = kind == 'file' && data['filename'] is String
       ? safeName(data['filename'] as String) : '';
+    if (kind == 'file' && filename.isEmpty) throw const FormatException('Brak nazwy pliku');
     final existing = inbox.where((item) =>
       item.id == requestId && item.senderId == senderId).firstOrNull;
     if (existing != null) {
@@ -498,6 +530,86 @@ class MochiService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _handleDecision(Socket socket, Map<String, dynamic> data) async {
+    final requestId = data['request'];
+    final token = data['token'];
+    final receiver = data['receiver'];
+    final status = data['status'];
+    final item = outbox.where((candidate) => candidate.id == requestId).firstOrNull;
+    if (item == null || item.token != token ||
+        (!item.peerId.startsWith('manual:') && item.peerId != receiver) ||
+        (item.peerId.startsWith('manual:') && socket.remoteAddress.address != item.host) ||
+        (status != 'approved' && status != 'rejected')) {
+      sendJson(socket, {'ok': false});
+      await socket.flush();
+      return;
+    }
+    if (item.status == 'waiting' || item.status == 'notified' || item.status == 'approved') {
+      item.status = status as String;
+      if (status == 'rejected') await _clearStaged(item);
+      await _save();
+      notifyListeners();
+    }
+    sendJson(socket, {'ok': true});
+    await socket.flush();
+  }
+
+  Future<void> _handleCancel(Socket socket, Map<String, dynamic> data) async {
+    final requestId = data['request'];
+    final token = data['token'];
+    final senderId = data['senderId'];
+    final item = inbox.where((candidate) =>
+      candidate.id == requestId && candidate.senderId == senderId).firstOrNull;
+    if (item == null || item.token != token) {
+      sendJson(socket, {'ok': false});
+      await socket.flush();
+      return;
+    }
+    if (item.status == 'pending' || item.status == 'approved') {
+      item.status = 'cancelled';
+      await _save();
+      notifyListeners();
+    }
+    sendJson(socket, {'ok': true});
+    await socket.flush();
+  }
+
+  Future<void> _notifyDecision(IncomingRequest item) async {
+    Socket? socket;
+    SocketReader? reader;
+    try {
+      socket = await Socket.connect(item.host, item.port, timeout: const Duration(seconds: 3));
+      reader = SocketReader(socket.timeout(const Duration(seconds: 5)));
+      sendJson(socket, {'v': protocolVersion, 'op': 'decision',
+        'request': item.id, 'token': item.token, 'receiver': id, 'status': item.status});
+      await socket.flush();
+      await reader.readJson();
+    } catch (_) {
+    } finally {
+      socket?.destroy();
+      await reader?.close();
+    }
+  }
+
+  Future<void> _notifyCancel(Outgoing item) async {
+    Socket? socket;
+    SocketReader? reader;
+    try {
+      final peer = _peers[item.peerId];
+      socket = await Socket.connect(peer?.host ?? item.host, peer?.port ?? item.port,
+        timeout: const Duration(seconds: 3));
+      reader = SocketReader(socket.timeout(const Duration(seconds: 5)));
+      sendJson(socket, {'v': protocolVersion, 'op': 'cancel',
+        'request': item.id, 'token': item.token, 'senderId': id});
+      await socket.flush();
+      await reader.readJson();
+    } catch (_) {
+    } finally {
+      socket?.destroy();
+      await reader?.close();
+    }
+  }
+
   Future<void> _handlePull(Socket socket, SocketReader reader, Map<String, dynamic> data) async {
     final requestId = data['request'];
     final token = data['token'];
@@ -510,7 +622,7 @@ class MochiService extends ChangeNotifier {
         (!item.peerId.startsWith('manual:') && item.peerId != receiver) ||
         (item.peerId.startsWith('manual:') && socket.remoteAddress.address != item.host) ||
         item.status == 'cancelled' || item.status == 'rejected' || item.status == 'done' ||
-        !_sending.add(item.id)) {
+        (_sending.isNotEmpty && !_sending.contains(item.id)) || !_sending.add(item.id)) {
       sendJson(socket, {'ok': false});
       await socket.flush();
       return;
@@ -579,12 +691,14 @@ class MochiService extends ChangeNotifier {
       item.status = 'rejected';
       await _save();
       notifyListeners();
+      _notifyDecision(item);
       return;
     }
     item.status = 'approved';
     item.lastError = '';
     await _save();
     notifyListeners();
+    _notifyDecision(item);
     _receive(item);
   }
 
@@ -595,7 +709,8 @@ class MochiService extends ChangeNotifier {
   }
 
   Future<void> _receive(IncomingRequest item) async {
-    if (!started || item.status != 'approved' || !_receiving.add(item.id)) return;
+    if (!started || item.status != 'approved' || _receiving.isNotEmpty || !_receiving.add(item.id)) return;
+    _attempts['pull:' + item.id] = DateTime.now();
     Socket? socket;
     SocketReader? reader;
     File? partial;
@@ -689,6 +804,7 @@ class MochiService extends ChangeNotifier {
       activity = null;
       progress = 0;
       notifyListeners();
+      _retryQueue();
     }
   }
 
@@ -698,6 +814,10 @@ class MochiService extends ChangeNotifier {
     _subscription?.cancel();
     _discovery?.close();
     _server?.close();
+    for (final socket in _connections) {
+      socket.destroy();
+    }
+    _connections.clear();
     super.dispose();
   }
 }

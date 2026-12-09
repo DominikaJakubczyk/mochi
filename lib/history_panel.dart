@@ -1,3 +1,4 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -23,6 +24,7 @@ class HistoryPanel extends StatelessWidget {
   String _outStatus(String status) => switch (status) {
     'waiting' => 'W kolejce - czeka na urządzenie',
     'notified' => 'Zgłoszono - czeka na akceptację',
+    'approved' => 'Zaakceptowano - czeka na pobranie',
     'sending' => 'Wysyłanie',
     'done' => 'Wysłano',
     'rejected' => 'Odrzucono',
@@ -37,6 +39,7 @@ class HistoryPanel extends StatelessWidget {
     'receiving' => 'Pobieranie',
     'received' => 'Odebrano',
     'rejected' => 'Odrzucono',
+    'cancelled' => 'Nadawca anulował',
     _ => status,
   };
 
@@ -45,7 +48,23 @@ class HistoryPanel extends StatelessWidget {
       await service.resend(item);
       onMessage('Ponownie dodano do kolejki');
     } catch (e) {
-      onMessage('$e');
+      if (item.kind != 'file') {
+        onMessage('$e');
+        return;
+      }
+      try {
+        final file = await openFile();
+        if (file == null) return;
+        final peer = service.findPeer(item.peerId) ?? Peer(
+          id: item.peerId, name: item.peerName, platform: 'unknown',
+          host: item.host, port: item.port,
+          seen: DateTime.fromMillisecondsSinceEpoch(0), manual: true,
+        );
+        await service.sendFiles(peer, [file]);
+        onMessage('Plik dodany do kolejki');
+      } catch (error) {
+        onMessage('$error');
+      }
     }
   }
 
@@ -85,7 +104,7 @@ class HistoryPanel extends StatelessWidget {
 
   Widget _outgoing(Outgoing item) {
     final isText = item.kind == 'text';
-    final active = item.status == 'waiting' || item.status == 'notified';
+    final active = item.status == 'waiting' || item.status == 'notified' || item.status == 'approved';
     final success = item.status == 'done';
     return _card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
@@ -115,7 +134,7 @@ class HistoryPanel extends StatelessWidget {
           }, tooltip: 'Kopiuj tekst', icon: const Icon(Icons.copy_rounded, size: 19)),
         if (active || item.status == 'error')
           TextButton(onPressed: () => service.cancel(item), child: const Text('Anuluj')),
-        if (item.status != 'sending' && item.status != 'waiting' && item.status != 'notified')
+        if (item.status != 'sending' && item.status != 'waiting' && item.status != 'notified' && item.status != 'approved')
           TextButton.icon(
             onPressed: () => _resend(item),
             icon: const Icon(Icons.refresh_rounded, size: 17),
@@ -146,7 +165,8 @@ class HistoryPanel extends StatelessWidget {
       if (isText && item.status == 'received' && item.text.length > 240) _showFullText(item.text),
       if (item.savedPath.isNotEmpty)
         Padding(padding: const EdgeInsets.only(top: 4), child: Text(
-          item.savedPath, maxLines: 2, overflow: TextOverflow.ellipsis,
+          item.savedPath.startsWith('content:') ? 'Pobrane / Mochi' : item.savedPath,
+          maxLines: 2, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 11, color: Colors.black45),
         )),
       if (item.lastError.isNotEmpty)
