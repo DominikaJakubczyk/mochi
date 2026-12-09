@@ -144,19 +144,18 @@ class _MochiHomeState extends State<MochiHome> {
 
   Future<void> _sendTextTo(List<Peer> targets) async {
     if (targets.isEmpty) return;
-    final controller = TextEditingController();
+    var text = '';
     final value = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(targets.length == 1 ? 'Tekst dla ${targets.first.name}' : 'Tekst do ${targets.length} urządzeń'),
-        content: SizedBox(width: 440, child: TextField(controller: controller, autofocus: true, minLines: 3, maxLines: 9, maxLength: 16000, decoration: const InputDecoration(hintText: 'Wpisz lub wklej tekst...'))),
+        content: SizedBox(width: 440, child: TextField(onChanged: (value) => text = value, autofocus: true, minLines: 3, maxLines: 9, maxLength: 16000, decoration: const InputDecoration(hintText: 'Wpisz lub wklej tekst...'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Wyślij')),
+          FilledButton(onPressed: () => Navigator.pop(context, text), child: const Text('Wyślij')),
         ],
       ),
     );
-    controller.dispose();
     if (value == null || value.trim().isEmpty) return;
     try {
       await service.sendTextToPeers(targets, value);
@@ -167,36 +166,34 @@ class _MochiHomeState extends State<MochiHome> {
   }
 
   Future<void> _rename() async {
-    final controller = TextEditingController(text: service.name);
+    var newName = service.name;
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Nazwa urządzenia'),
-        content: TextField(controller: controller, autofocus: true, maxLength: 80, decoration: const InputDecoration(labelText: 'Widoczna dla innych')),
+        content: TextFormField(initialValue: service.name, onChanged: (value) => newName = value, autofocus: true, maxLength: 80, decoration: const InputDecoration(labelText: 'Widoczna dla innych')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Zapisz')),
+          FilledButton(onPressed: () => Navigator.pop(context, newName), child: const Text('Zapisz')),
         ],
       ),
     );
-    controller.dispose();
     if (name != null) await service.rename(name);
   }
 
   Future<void> _manual() async {
-    final controller = TextEditingController();
+    var host = '';
     final address = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Dodaj urządzenie ręcznie'),
-        content: SizedBox(width: 360, child: TextField(controller: controller, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Adres IP', hintText: '192.168.1.20'))),
+        content: SizedBox(width: 360, child: TextField(onChanged: (value) => host = value, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Adres IP', hintText: '192.168.1.20'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Dodaj')),
+          FilledButton(onPressed: () => Navigator.pop(context, host), child: const Text('Dodaj')),
         ],
       ),
     );
-    controller.dispose();
     if (address != null && !await service.addManual(address)) _message('Podaj poprawny adres IPv4');
   }
 
