@@ -1,6 +1,7 @@
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import xml.etree.ElementTree as ET
 
 
@@ -97,3 +98,18 @@ for filename in ('README.md', 'test/widget_test.dart'):
     generated = root / filename
     if generated.exists():
         generated.unlink()
+
+for source in (root / 'tool/icons/android').glob('mipmap-*/ic_launcher.png'):
+    destination = root / 'android/app/src/main/res' / source.parent.name / source.name
+    if destination.parent.parent.exists():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+
+macos_icon_set = root / 'macos/Runner/Assets.xcassets/AppIcon.appiconset'
+if macos_icon_set.is_dir():
+    for source in (root / 'tool/icons/macos').glob('app_icon_*.png'):
+        shutil.copyfile(source, macos_icon_set / source.name)
+
+windows_icon = root / 'windows/runner/resources/app_icon.ico'
+if windows_icon.parent.is_dir():
+    shutil.copyfile(root / 'tool/icons/windows/app_icon.ico', windows_icon)
