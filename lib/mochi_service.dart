@@ -43,8 +43,18 @@ class MochiService extends ChangeNotifier {
   Peer? findPeer(String peerId) => _peers[peerId];
 
   List<Peer> get peers {
-    final knownHosts = _peers.values.where((peer) => !peer.manual).map((peer) => peer.host).toSet();
-    final result = _peers.values.where((peer) => !peer.manual || !knownHosts.contains(peer.host)).toList();
+    final byHost = <String, Peer>{};
+    int priority(Peer peer) => (peer.online ? 100 : 0) +
+      (favorites.contains(peer.id) ? 30 : 0) +
+      (peer.manual ? 0 : 20) + (peer.port == transferPort ? 10 : 0);
+    for (final peer in _peers.values) {
+      final previous = byHost[peer.host];
+      if (previous == null || priority(peer) > priority(previous) ||
+          (priority(peer) == priority(previous) && peer.seen.isAfter(previous.seen))) {
+        byHost[peer.host] = peer;
+      }
+    }
+    final result = byHost.values.toList();
     result.sort((a, b) {
       final af = favorites.contains(a.id) ? 0 : 1;
       final bf = favorites.contains(b.id) ? 0 : 1;
@@ -747,14 +757,14 @@ class MochiService extends ChangeNotifier {
     }
   }
 
-  Future<void> _notifyDecision(IncomingRequest item) async {
+  Future<void> _notifyDecision(IncomingRequest item, String decision) async {
     Socket? socket;
     SocketReader? reader;
     try {
       socket = await Socket.connect(item.host, item.port, timeout: const Duration(seconds: 3));
       reader = SocketReader(socket.timeout(const Duration(seconds: 5)));
       sendJson(socket, {'v': protocolVersion, 'op': 'decision',
-        'request': item.id, 'token': item.token, 'receiver': id, 'status': item.status});
+        'request': item.id, 'token': item.token, 'receiver': id, 'status': decision});
       await socket.flush();
       await reader.readJson();
     } catch (_) {
@@ -864,7 +874,7 @@ class MochiService extends ChangeNotifier {
       item.status = 'rejected';
       await _save();
       notifyListeners();
-      _notifyDecision(item);
+      _notifyDecision(item, 'rejected');
       return;
     }
     if (Platform.isAndroid && item.kind == 'file' && item.saveDirectory.isEmpty && saveDirectory.isEmpty) {
@@ -887,7 +897,7 @@ class MochiService extends ChangeNotifier {
     item.lastError = '';
     await _save();
     notifyListeners();
-    _notifyDecision(item);
+    _notifyDecision(item, 'approved');
     _receive(item);
   }
 

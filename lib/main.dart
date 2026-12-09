@@ -46,7 +46,7 @@ class MochiHome extends StatefulWidget {
   State<MochiHome> createState() => _MochiHomeState();
 }
 
-class _MochiHomeState extends State<MochiHome> {
+class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
   final service = MochiService();
   final notifications = FlutterLocalNotificationsPlugin();
   bool notificationReady = false;
@@ -54,10 +54,16 @@ class _MochiHomeState extends State<MochiHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     service.addListener(_rebuild);
     service.onRequest = _notify;
     service.onWithdrawn = _removeNotification;
     _initialize();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && service.started) service.refresh();
   }
 
   Future<void> _initialize() async {
@@ -314,13 +320,16 @@ class _MochiHomeState extends State<MochiHome> {
         ])),
       const Padding(padding: EdgeInsets.only(top: 5), child: Text('Urządzenie offline? Przesyłka poczeka w kolejce do uruchomienia Mochi.', style: TextStyle(color: Color(0xFF857895), fontSize: 12))),
     ]);
-    final details = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    final pending = <Widget>[
       if (service.requests.isNotEmpty) ...[
         const Text('Do odebrania', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: ink)),
         const SizedBox(height: 12),
         ...service.requests.map(_pending),
         const SizedBox(height: 16),
       ],
+    ];
+    final details = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (wide) ...pending,
       _panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('Twoje Mochi', style: TextStyle(color: ink, fontWeight: FontWeight.w800, fontSize: 19)),
         const SizedBox(height: 8),
@@ -366,7 +375,7 @@ class _MochiHomeState extends State<MochiHome> {
           child: ListView(padding: EdgeInsets.symmetric(horizontal: wide ? 28 : 18, vertical: 20), children: [
             Row(children: [ClipRRect(borderRadius: BorderRadius.circular(22), child: Image.asset('assets/mochi.png', width: wide ? 90 : 68, height: wide ? 90 : 68, cacheWidth: ((wide ? 90 : 68) * MediaQuery.devicePixelRatioOf(context)).round())), const SizedBox(width: 16), const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Mochi', style: TextStyle(color: ink, fontSize: 35, fontWeight: FontWeight.w900, letterSpacing: -.7)), Text('Małe przesyłki, wielka radość ♡', style: TextStyle(color: Color(0xFF857895)))]))]),
             const SizedBox(height: 28),
-            if (wide) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(flex: 6, child: devices), const SizedBox(width: 22), Expanded(flex: 5, child: details)]) else ...[devices, const SizedBox(height: 22), details],
+            if (wide) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(flex: 6, child: devices), const SizedBox(width: 22), Expanded(flex: 5, child: details)]) else ...[...pending, devices, const SizedBox(height: 22), details],
             const SizedBox(height: 40),
             const Center(child: Text('Mochi • Przesyłanie bez chmury • Ta sama sieć', style: TextStyle(color: Color(0xFF9C90A8), fontSize: 12))),
           ]),
@@ -377,6 +386,7 @@ class _MochiHomeState extends State<MochiHome> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     service.removeListener(_rebuild);
     service.dispose();
     super.dispose();

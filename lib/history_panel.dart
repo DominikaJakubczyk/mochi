@@ -165,7 +165,7 @@ class HistoryPanel extends StatelessWidget {
       if (isText && item.status == 'received' && item.text.length > 240) _showFullText(item.text),
       if (item.savedPath.isNotEmpty)
         Padding(padding: const EdgeInsets.only(top: 4), child: Text(
-          item.savedPath.startsWith('content:') ? 'Pobrane / Mochi' : item.savedPath,
+          item.savedPath.startsWith('content:') ? service.locationNameFor(item.saveDirectory) : item.savedPath,
           maxLines: 2, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 11, color: Colors.black45),
         )),
