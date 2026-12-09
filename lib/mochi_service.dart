@@ -484,7 +484,10 @@ class MochiService extends ChangeNotifier {
 
   Future<bool> chooseSaveFolder({IncomingRequest? request}) async {
     String? selected;
-    if (Platform.isAndroid || Platform.isMacOS) {
+    if (Platform.isMacOS) {
+      selected = await _platform.invokeMethod<String>('pickSaveFolder',
+        {'requestSpecific': request != null});
+    } else if (Platform.isAndroid) {
       selected = await _platform.invokeMethod<String>('pickSaveFolder');
     } else {
       selected = await getDirectoryPath(confirmButtonText: 'Zapisz tutaj');
@@ -549,20 +552,31 @@ class MochiService extends ChangeNotifier {
         final key = randomId();
         final temporary = File(directory.path + '/$key.part');
         final target = File(directory.path + '/$key');
-        final output = temporary.openWrite();
         var copied = 0;
         try {
-          await output.addStream(file.openRead().map((chunk) {
-            copied += chunk.length;
-            return chunk;
-          }));
-          await output.close();
+          var cloned = false;
+          if (Platform.isMacOS) {
+            try {
+              cloned = await _platform.invokeMethod<bool>('cloneStageFile',
+                {'source': file.path, 'target': temporary.path}) ?? false;
+            } catch (_) {}
+          }
+          if (cloned) {
+            copied = await temporary.length();
+          } else {
+            final output = temporary.openWrite();
+            try {
+              await output.addStream(file.openRead().map((chunk) {
+                copied += chunk.length;
+                return chunk;
+              }));
+            } finally {
+              await output.close();
+            }
+          }
           if (copied != size) throw StateError('Plik zmienił się podczas przygotowania przesyłki');
           await temporary.rename(target.path);
         } catch (_) {
-          try {
-            await output.close();
-          } catch (_) {}
           try {
             await temporary.delete();
           } catch (_) {}

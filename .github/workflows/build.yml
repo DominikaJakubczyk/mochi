@@ -85,10 +85,29 @@ jobs:
       - name: Package Windows
         shell: pwsh
         run: Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'mochi-windows-x64.zip'
+      - name: Package Windows installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)').Matches.Groups[1].Value
+          if (-not $version) { throw 'Missing app version' }
+          $compiler = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $compiler) {
+            choco install innosetup -y --no-progress
+            $compiler = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $compiler) { throw 'Inno Setup compiler not found' }
+          $release = Join-Path $env:GITHUB_WORKSPACE 'build\windows\x64\runner\Release'
+          $icon = Join-Path $env:GITHUB_WORKSPACE 'tool\icons\windows\app_icon.ico'
+          $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          & $compiler "/DAppVersion=$version" "/DBuildDir=$release" "/DIconPath=$icon" "/DOutputPath=$output" 'tool\windows\Mochi.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: mochi-windows-x64
-          path: mochi-windows-x64.zip
+          path: |
+            mochi-windows-x64.zip
+            artifacts/Mochi-Setup-x64.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -139,6 +158,8 @@ jobs:
         run: |
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -archs "$app/Contents/MacOS/$executable"
           ditto -c -k --sequesterRsrc --keepParent "$app" mochi-macos.zip
       - uses: actions/upload-artifact@v4
         with:
