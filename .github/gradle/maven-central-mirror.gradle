@@ -34,7 +34,12 @@ def toMirror = { RepositoryHandler repositories ->
 
 beforeSettings { settings ->
     toMirror(settings.buildscript.repositories)
-    toMirror(settings.pluginManagement.repositories)
+    settings.pluginManagement.repositories.all { repository ->
+        if (repository instanceof MavenArtifactRepository) {
+            def url = repository.url.toString()
+            if (url =~ central) repository.url = url.replaceFirst(central, mirror)
+        }
+    }
     toMirror(settings.dependencyResolutionManagement.repositories)
 }
 
@@ -42,7 +47,6 @@ settingsEvaluated { settings ->
     if (settings.pluginManagement.repositories.isEmpty()) {
         settings.pluginManagement.repositories { repositories ->
             maven { url = mirror }
-            addFallback(repositories)
             gradlePluginPortal()
         }
     }
