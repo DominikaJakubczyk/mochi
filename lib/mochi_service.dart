@@ -26,9 +26,9 @@ class MochiService extends ChangeNotifier {
   final List<String> manualHosts = [];
   final List<Outgoing> outbox = [];
   final List<IncomingRequest> inbox = [];
-  final Set<String> _offering = {}, _receiving = {}, _sending = {};
+  final Set<String> _offering = {}, _receiving = {}, _sending = {}, _probing = {};
   final Set<Socket> _connections = {};
-  final Map<String, DateTime> _attempts = {}, _peerFailures = {};
+  final Map<String, DateTime> _attempts = {}, _peerFailures = {}, _lastProbed = {};
   RawDatagramSocket? _discovery;
   ServerSocket? _server;
   StreamSubscription<RawSocketEvent>? _subscription;
@@ -37,6 +37,7 @@ class MochiService extends ChangeNotifier {
   Future<void> _saving = Future<void>.value();
   int _ticks = 0;
   Future<void> Function(IncomingRequest)? onRequest;
+  Future<void> Function(IncomingRequest)? onWithdrawn;
 
   List<IncomingRequest> get requests => inbox.where((item) => item.status == 'pending').toList();
   Peer? findPeer(String peerId) => _peers[peerId];
@@ -60,7 +61,7 @@ class MochiService extends ChangeNotifier {
       _prefs ??= await SharedPreferences.getInstance();
       id = _prefs!.getString('device_id') ?? randomId();
       final savedName = _prefs!.getString('device_name');
-      if (savedName != null) {
+      if (savedName != null && savedName.trim().isNotEmpty && savedName.toLowerCase() != 'localhost') {
         name = savedName;
       } else if (Platform.isAndroid) {
         try {
@@ -110,10 +111,12 @@ class MochiService extends ChangeNotifier {
         _ticks++;
         _announce();
         if (_ticks % 3 == 0) {
+          _probeKnownPeers();
           _retryQueue();
           notifyListeners();
         }
       });
+      _probeKnownPeers();
       _retryQueue();
       notifyListeners();
     } catch (e) {
@@ -173,12 +176,15 @@ class MochiService extends ChangeNotifier {
       final index = outbox.lastIndexWhere((item) => item.status == 'done' ||
         item.status == 'cancelled' || item.status == 'rejected');
       if (index < 0) break;
-      outbox.removeAt(index);
+      final removed = outbox.removeAt(index);
+      _attempts.remove(removed.id);
+      _offering.remove(removed.id);
     }
     while (inbox.length > 300) {
       final index = inbox.lastIndexWhere((item) => item.status == 'received' || item.status == 'rejected');
       if (index < 0) break;
-      inbox.removeAt(index);
+      final removed = inbox.removeAt(index);
+      _attempts.remove('pull:' + removed.id);
     }
   }
 
@@ -222,8 +228,65 @@ class MochiService extends ChangeNotifier {
 
   void refresh() {
     _announce();
+    _probeKnownPeers();
     _retryQueue();
     notifyListeners();
+  }
+
+  void _probeKnownPeers() {
+    if (!started) return;
+    final now = DateTime.now();
+    final hosts = <String, Peer>{};
+    final onlineHosts = _peers.values.where((peer) => peer.online)
+      .map((peer) => peer.host).toSet();
+    for (final peer in _peers.values) {
+      if (!onlineHosts.contains(peer.host) && (peer.manual || !peer.online)) {
+        hosts.putIfAbsent(peer.host, () => peer);
+      }
+    }
+    for (final peer in hosts.values) {
+      if (_probing.length >= 3) break;
+      final last = _lastProbed[peer.host];
+      if (_probing.contains(peer.host) ||
+          (last != null && now.difference(last).inSeconds < 24)) continue;
+      _lastProbed[peer.host] = now;
+      _probing.add(peer.host);
+      _probePeer(peer).whenComplete(() => _probing.remove(peer.host));
+    }
+  }
+
+  Future<void> _probePeer(Peer peer) async {
+    Socket? socket;
+    SocketReader? reader;
+    try {
+      socket = await Socket.connect(peer.host, peer.port, timeout: const Duration(seconds: 2));
+      reader = SocketReader(socket.timeout(const Duration(seconds: 3)));
+      sendJson(socket, {'v': protocolVersion, 'op': 'hello'});
+      await socket.flush();
+      final response = await reader.readJson();
+      final peerId = response['id'];
+      final peerName = response['name'];
+      final peerPort = response['port'];
+      if (response['v'] != protocolVersion ||
+          peerId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(peerId) || peerId == id ||
+          peerName is! String || peerName.trim().isEmpty || peerName.length > 80 ||
+          peerPort is! int || peerPort < 1 || peerPort > 65535) return;
+      final previous = _peers[peerId];
+      final wasOnline = previous?.online ?? false;
+      _peers[peerId] = Peer(id: peerId, name: peerName,
+        platform: response['platform'] is String ? response['platform'] as String : 'unknown',
+        host: peer.host, port: peerPort, seen: DateTime.now());
+      if (previous == null || !wasOnline || previous.name != peerName ||
+          previous.host != peer.host || previous.port != peerPort) {
+        _savePeers();
+        notifyListeners();
+      }
+      _retryQueue();
+    } catch (_) {
+    } finally {
+      socket?.destroy();
+      await reader?.close();
+    }
   }
 
   void _onDatagram(RawSocketEvent event) {
@@ -284,6 +347,7 @@ class MochiService extends ChangeNotifier {
       host: address.address, port: transferPort,
       seen: DateTime.fromMillisecondsSinceEpoch(0), manual: true);
     await _prefs?.setStringList('manual_hosts', manualHosts);
+    _probeKnownPeers();
     _retryQueue();
     notifyListeners();
     return true;
@@ -483,7 +547,7 @@ class MochiService extends ChangeNotifier {
       reader = SocketReader(socket.timeout(const Duration(seconds: 10)));
       sendJson(socket, {
         'v': protocolVersion, 'op': 'offer', 'request': item.id,
-        'senderId': id, 'sender': name,
+        'senderId': id, 'sender': name, 'platform': Platform.operatingSystem,
         'target': item.peerId.startsWith('manual:') ? '' : item.peerId,
         'port': transferPort, 'token': item.token, 'kind': item.kind,
         'filename': item.filename, 'size': item.size,
@@ -493,8 +557,8 @@ class MochiService extends ChangeNotifier {
       if (item.status == 'cancelled' || item.status == 'done' || item.status == 'sending') return;
       final status = response['status'];
       if (item.status == 'approved' && status == 'pending') return;
-      if (status == 'rejected') {
-        item.status = 'rejected';
+      if (status == 'rejected' || status == 'cancelled') {
+        item.status = status as String;
         await _clearStaged(item);
       } else if (status == 'received') {
         item.status = 'done';
@@ -542,6 +606,10 @@ class MochiService extends ChangeNotifier {
         await _handleOffer(socket, message);
       } else if (message['op'] == 'pull') {
         await _handlePull(socket, reader, message);
+      } else if (message['op'] == 'hello') {
+        sendJson(socket, {'v': protocolVersion, 'id': id, 'name': name,
+          'platform': Platform.operatingSystem, 'port': transferPort});
+        await socket.flush();
       } else if (message['op'] == 'decision') {
         await _handleDecision(socket, message);
       } else if (message['op'] == 'cancel') {
@@ -585,14 +653,15 @@ class MochiService extends ChangeNotifier {
       ? safeName(data['filename'] as String) : '';
     if (kind == 'file' && filename.isEmpty) throw const FormatException('Brak nazwy pliku');
     final known = _peers[senderId];
-    if (known != null && known.host == socket.remoteAddress.address) {
-      final wasOnline = known.online;
-      _peers[senderId] = Peer(id: known.id, name: sender, platform: known.platform,
-        host: known.host, port: port, seen: DateTime.now());
-      if (!wasOnline || known.name != sender || known.port != port) {
-        _savePeers();
-        notifyListeners();
-      }
+    final host = socket.remoteAddress.address;
+    final wasOnline = known?.online ?? false;
+    _peers[senderId] = Peer(id: senderId, name: sender,
+      platform: data['platform'] is String ? data['platform'] as String : known?.platform ?? 'unknown',
+      host: host, port: port, seen: DateTime.now());
+    if (known == null || !wasOnline || known.name != sender ||
+        known.host != host || known.port != port) {
+      _savePeers();
+      notifyListeners();
     }
     final existing = inbox.where((item) =>
       item.id == requestId && item.senderId == senderId).firstOrNull;
@@ -663,13 +732,19 @@ class MochiService extends ChangeNotifier {
       await socket.flush();
       return;
     }
-    if (item.status == 'pending' || item.status == 'approved') {
+    final withdrawn = item.status == 'pending' || item.status == 'approved';
+    if (withdrawn) {
       item.status = 'cancelled';
       await _save();
       notifyListeners();
     }
     sendJson(socket, {'ok': true});
     await socket.flush();
+    if (withdrawn) {
+      try {
+        await onWithdrawn?.call(item);
+      } catch (_) {}
+    }
   }
 
   Future<void> _notifyDecision(IncomingRequest item) async {

@@ -56,6 +56,7 @@ class _MochiHomeState extends State<MochiHome> {
     super.initState();
     service.addListener(_rebuild);
     service.onRequest = _notify;
+    service.onWithdrawn = _removeNotification;
     _initialize();
   }
 
@@ -107,6 +108,13 @@ class _MochiHomeState extends State<MochiHome> {
           windows: WindowsNotificationDetails(),
         ),
       );
+    } catch (_) {}
+  }
+
+  Future<void> _removeNotification(IncomingRequest request) async {
+    if (!notificationReady) return;
+    try {
+      await notifications.cancel(id: int.parse(request.id.substring(0, 7), radix: 16));
     } catch (_) {}
   }
 
