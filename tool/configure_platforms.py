@@ -17,12 +17,15 @@ if android.exists():
         'android.permission.ACCESS_WIFI_STATE',
         'android.permission.POST_NOTIFICATIONS',
         'android.permission.ACCESS_LOCAL_NETWORK',
+        'android.permission.WRITE_EXTERNAL_STORAGE',
     )
     existing = {n.get(f'{{{ns}}}name') for n in manifest.findall('uses-permission')}
     for permission in required:
         if permission not in existing:
             item = ET.Element('uses-permission')
             item.set(f'{{{ns}}}name', permission)
+            if permission == 'android.permission.WRITE_EXTERNAL_STORAGE':
+                item.set(f'{{{ns}}}maxSdkVersion', '28')
             manifest.insert(0, item)
     application = manifest.find('application')
     if application is not None:
@@ -41,7 +44,7 @@ if android.exists():
             text = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "dev.mochi.transfer"', text)
             text = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "dev.mochi.transfer"', text)
             text = re.sub(r'compileSdk\s*=\s*[^\n]+', 'compileSdk = 37', text)
-            text = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 29', text)
+            text = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 24', text)
             text = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 37', text)
             if 'isCoreLibraryDesugaringEnabled' not in text:
                 text = text.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
@@ -51,7 +54,7 @@ if android.exists():
             text = re.sub(r'namespace\s+"[^"]+"', 'namespace "dev.mochi.transfer"', text)
             text = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "dev.mochi.transfer"', text)
             text = re.sub(r'compileSdk\s+[^\n]+', 'compileSdk 37', text)
-            text = re.sub(r'minSdk\s+[^\n]+', 'minSdk 29', text)
+            text = re.sub(r'minSdk\s+[^\n]+', 'minSdk 24', text)
             text = re.sub(r'targetSdk\s+[^\n]+', 'targetSdk 37', text)
             if 'coreLibraryDesugaringEnabled true' not in text:
                 text = text.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)

@@ -235,6 +235,8 @@ class _MochiHomeState extends State<MochiHome> {
         Text('${request.sender} wysyła ${request.kind == 'file' ? 'plik' : 'tekst'}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ink)),
         const SizedBox(height: 4),
         Text(request.kind == 'file' ? '${request.filename} • ${prettySize(request.size)}' : 'Tekst • ${prettySize(request.size)}', maxLines: 3, overflow: TextOverflow.ellipsis),
+        if (request.lastError.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(top: 8), child: Text(request.lastError, style: const TextStyle(color: Colors.deepOrange))),
         const SizedBox(height: 14),
         Row(children: [
           Expanded(child: FilledButton.icon(onPressed: () => service.accept(request, true), icon: const Icon(Icons.check_rounded), label: const Text('Akceptuj'))),

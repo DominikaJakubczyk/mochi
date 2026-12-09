@@ -694,6 +694,21 @@ class MochiService extends ChangeNotifier {
       _notifyDecision(item);
       return;
     }
+    if (Platform.isAndroid && item.kind == 'file') {
+      try {
+        final granted = await const MethodChannel('dev.mochi/transfer')
+            .invokeMethod<bool>('ensureDownloadPermission') ?? false;
+        if (!granted) {
+          item.lastError = 'Pozwól Mochi zapisywać pliki w folderze Pobrane';
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        item.lastError = 'Nie można uzyskać dostępu do folderu Pobrane: $e';
+        notifyListeners();
+        return;
+      }
+    }
     item.status = 'approved';
     item.lastError = '';
     await _save();
