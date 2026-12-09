@@ -35,6 +35,7 @@ class MochiService extends ChangeNotifier {
   Timer? _timer;
   SharedPreferences? _prefs;
   Future<void> _saving = Future<void>.value();
+  Future<void> _savingPeers = Future<void>.value();
   int _ticks = 0;
   Future<void> Function(IncomingRequest)? onRequest;
   Future<void> Function(IncomingRequest)? onWithdrawn;
@@ -218,9 +219,13 @@ class MochiService extends ChangeNotifier {
     return _saving;
   }
 
-  Future<void> _savePeers() async {
-    await _prefs?.setString('known_peers_v2', jsonEncode(_peers.values
-      .where((peer) => !peer.manual).map((peer) => peer.toJson()).toList()));
+  Future<void> _savePeers() {
+    final saved = jsonEncode(_peers.values
+      .where((peer) => !peer.manual).map((peer) => peer.toJson()).toList());
+    _savingPeers = _savingPeers.catchError((Object _) {}).then((_) async {
+      await _prefs?.setString('known_peers_v2', saved);
+    });
+    return _savingPeers;
   }
 
   void _trimHistory() {
@@ -233,7 +238,8 @@ class MochiService extends ChangeNotifier {
       _offering.remove(removed.id);
     }
     while (inbox.length > 300) {
-      final index = inbox.lastIndexWhere((item) => item.status == 'received' || item.status == 'rejected');
+      final index = inbox.lastIndexWhere((item) => item.status == 'received' ||
+        item.status == 'rejected' || item.status == 'cancelled');
       if (index < 0) break;
       final removed = inbox.removeAt(index);
       _attempts.remove('pull:' + removed.id);
@@ -279,10 +285,21 @@ class MochiService extends ChangeNotifier {
   }
 
   void refresh() {
+    _lastProbed.clear();
     _announce();
     _probeKnownPeers();
     _retryQueue();
     notifyListeners();
+  }
+
+  void _wakePeer(String peerId) {
+    _peerFailures.remove(peerId);
+    for (final item in outbox) {
+      if (item.peerId == peerId &&
+          (item.status == 'waiting' || item.status == 'notified')) {
+        _attempts.remove(item.id);
+      }
+    }
   }
 
   void _probeKnownPeers() {
@@ -333,6 +350,7 @@ class MochiService extends ChangeNotifier {
         _savePeers();
         notifyListeners();
       }
+      if (!wasOnline) _wakePeer(peerId);
       _retryQueue();
     } catch (_) {
     } finally {
@@ -368,6 +386,7 @@ class MochiService extends ChangeNotifier {
           notifyListeners();
         }
         if (!wasOnline) {
+          _wakePeer(peerId);
           _announce(to: data.address, port: data.port);
           _retryQueue();
         }
@@ -413,6 +432,24 @@ class MochiService extends ChangeNotifier {
     await _prefs?.setStringList('manual_hosts', manualHosts);
     await _prefs?.setStringList('favorites', favorites.toList());
     notifyListeners();
+  }
+
+  Future<bool> forgetPeer(Peer peer) async {
+    if (peer.manual) {
+      await removeManual(peer);
+      return true;
+    }
+    if (peer.online || outbox.any((item) => item.peerId == peer.id &&
+        (item.status == 'waiting' || item.status == 'notified' ||
+         item.status == 'approved' || item.status == 'sending'))) return false;
+    if (!_peers.containsKey(peer.id)) return false;
+    _peers.remove(peer.id);
+    favorites.remove(peer.id);
+    _peerFailures.remove(peer.id);
+    await _savePeers();
+    await _prefs?.setStringList('favorites', favorites.toList());
+    notifyListeners();
+    return true;
   }
 
   String get saveLocationName => locationNameFor(saveDirectory);

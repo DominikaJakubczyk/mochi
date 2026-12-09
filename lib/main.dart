@@ -203,6 +203,23 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
     if (address != null && !await service.addManual(address)) _message('Podaj poprawny adres IPv4');
   }
 
+  Future<void> _forgetPeer(Peer peer) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Zapomnij urządzenie?'),
+        content: Text('Usunąć ${peer.name} z listy zapamiętanych urządzeń?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Zapomnij')),
+        ],
+      ),
+    );
+    if (confirmed == true && !await service.forgetPeer(peer)) {
+      _message('Nie można usunąć urządzenia online ani urządzenia z aktywną przesyłką');
+    }
+  }
+
   Future<void> _chooseSaveFolder({IncomingRequest? request}) async {
     try {
       await service.chooseSaveFolder(request: request);
@@ -237,6 +254,8 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(peer.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: ink), overflow: TextOverflow.ellipsis), Text(peer.host + (peer.online ? '  ·  Online' : peer.manual ? '  ·  Ręcznie dodany' : '  ·  Offline'), style: TextStyle(color: peer.online ? const Color(0xFF46986B) : Colors.black45, fontSize: 12))])),
             IconButton(tooltip: favorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych', onPressed: () => service.toggleFavorite(peer), icon: Icon(favorite ? Icons.star_rounded : Icons.star_border_rounded, color: favorite ? const Color(0xFFFFB33C) : Colors.black38)),
             if (peer.manual) IconButton(tooltip: 'Usuń urządzenie', onPressed: () => service.removeManual(peer), icon: const Icon(Icons.close_rounded, size: 20)),
+            if (!peer.manual && !peer.online)
+              IconButton(tooltip: 'Zapomnij urządzenie', onPressed: () => _forgetPeer(peer), icon: const Icon(Icons.close_rounded, size: 20)),
           ]),
           const SizedBox(height: 14),
           Row(children: [
