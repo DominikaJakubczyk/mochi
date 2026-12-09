@@ -304,7 +304,7 @@ class _MochiHomeState extends State<MochiHome> {
         child: SafeArea(child: Center(child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1120),
           child: ListView(padding: EdgeInsets.symmetric(horizontal: wide ? 28 : 18, vertical: 20), children: [
-            Row(children: [ClipRRect(borderRadius: BorderRadius.circular(22), child: Image.asset('assets/mochi.png', width: wide ? 90 : 68, height: wide ? 90 : 68)), const SizedBox(width: 16), const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Mochi', style: TextStyle(color: ink, fontSize: 35, fontWeight: FontWeight.w900, letterSpacing: -.7)), Text('Małe przesyłki, wielka radość ♡', style: TextStyle(color: Color(0xFF857895)))]))]),
+            Row(children: [ClipRRect(borderRadius: BorderRadius.circular(22), child: Image.asset('assets/mochi.png', width: wide ? 90 : 68, height: wide ? 90 : 68, cacheWidth: ((wide ? 90 : 68) * MediaQuery.devicePixelRatioOf(context)).round())), const SizedBox(width: 16), const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Mochi', style: TextStyle(color: ink, fontSize: 35, fontWeight: FontWeight.w900, letterSpacing: -.7)), Text('Małe przesyłki, wielka radość ♡', style: TextStyle(color: Color(0xFF857895)))]))]),
             const SizedBox(height: 28),
             if (wide) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(flex: 6, child: devices), const SizedBox(width: 22), Expanded(flex: 5, child: details)]) else ...[devices, const SizedBox(height: 22), details],
             const SizedBox(height: 40),
