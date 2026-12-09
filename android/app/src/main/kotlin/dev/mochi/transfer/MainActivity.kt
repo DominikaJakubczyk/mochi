@@ -151,13 +151,21 @@ class MainActivity : FlutterActivity() {
                                     }
                                 } else if (Build.VERSION.SDK_INT >= 29) {
                                     val values = ContentValues().apply {
-                                        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                                         put(MediaStore.MediaColumns.MIME_TYPE, URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream")
                                         put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mochi")
                                         put(MediaStore.MediaColumns.IS_PENDING, 1)
                                     }
-                                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                        ?: throw IllegalStateException("Nie można utworzyć pliku w Pobranych")
+                                    val dot = name.lastIndexOf('.')
+                                    val base = if (dot > 0) name.substring(0, dot) else name
+                                    val ext = if (dot > 0) name.substring(dot) else ""
+                                    var created: Uri? = null
+                                    for (index in 0..99) {
+                                        val candidate = if (index == 0) name else "$base ($index)$ext"
+                                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
+                                        created = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                        if (created != null) break
+                                    }
+                                    val uri = created ?: throw IllegalStateException("Nie można utworzyć pliku w Pobranych")
                                     try {
                                         FileInputStream(File(source)).use { input ->
                                             contentResolver.openOutputStream(uri, "w")!!.use { output ->
