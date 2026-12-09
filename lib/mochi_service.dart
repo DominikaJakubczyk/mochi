@@ -549,13 +549,22 @@ class MochiService extends ChangeNotifier {
         final temporary = File(directory.path + '/$key.part');
         final target = File(directory.path + '/$key');
         final output = temporary.openWrite();
+        var copied = 0;
         try {
-          await output.addStream(file.openRead());
+          await output.addStream(file.openRead().map((chunk) {
+            copied += chunk.length;
+            return chunk;
+          }));
           await output.close();
+          if (copied != size) throw StateError('Plik zmienił się podczas przygotowania przesyłki');
           await temporary.rename(target.path);
         } catch (_) {
-          await output.close();
-          if (await temporary.exists()) await temporary.delete();
+          try {
+            await output.close();
+          } catch (_) {}
+          try {
+            await temporary.delete();
+          } catch (_) {}
           rethrow;
         }
         path = target.path;
