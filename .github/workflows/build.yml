@@ -189,6 +189,7 @@ jobs:
           set -euo pipefail
           if [ -f release/artifacts/Mochi-Setup-x64.exe ]; then
             mv release/artifacts/Mochi-Setup-x64.exe release/
+            rmdir release/artifacts
           fi
           for file in app-release.apk mochi-windows-x64.zip Mochi-Setup-x64.exe mochi-linux-x64.tar.gz mochi-macos-universal.zip mochi-macos-universal.dmg; do
             test -s "release/$file"
