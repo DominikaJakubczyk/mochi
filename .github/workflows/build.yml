@@ -187,6 +187,9 @@ jobs:
       - name: Verify release packages
         run: |
           set -euo pipefail
+          if [ -f release/artifacts/Mochi-Setup-x64.exe ]; then
+            mv release/artifacts/Mochi-Setup-x64.exe release/
+          fi
           for file in app-release.apk mochi-windows-x64.zip Mochi-Setup-x64.exe mochi-linux-x64.tar.gz mochi-macos-universal.zip mochi-macos-universal.dmg; do
             test -s "release/$file"
           done
