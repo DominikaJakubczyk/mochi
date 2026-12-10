@@ -159,8 +159,16 @@ jobs:
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -archs "$app/Contents/MacOS/$executable"
-          ditto -c -k --sequesterRsrc --keepParent "$app" mochi-macos.zip
+          archs=$(lipo -archs "$app/Contents/MacOS/$executable")
+          echo "$archs"
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          mkdir -p macos-package
+          ditto "$app" macos-package/Mochi.app
+          cp tool/macos/Install-Mochi.command macos-package/
+          cp tool/macos/README.txt macos-package/
+          ditto -c -k --sequesterRsrc macos-package mochi-macos.zip
       - uses: actions/upload-artifact@v4
         with:
           name: mochi-macos
