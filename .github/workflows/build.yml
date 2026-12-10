@@ -17,6 +17,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v*-*'
 
 permissions:
   contents: read
@@ -27,7 +28,7 @@ concurrency:
 
 jobs:
   android:
-    if: (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')) || (github.event_name == 'push' && (!contains(github.ref_name, '-only-') || endsWith(github.ref_name, '-only-android')))
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -47,27 +48,17 @@ jobs:
           cp .github/gradle/maven-central-mirror.gradle ~/.gradle/init.d/
       - name: Configure Android
         run: bash tool/bootstrap.sh android
-      - name: Isolate Android test installation
-        if: ${{ contains(github.ref_name, '-debug') }}
-        run: |
-          sed -i 's/applicationId = "dev.mochi.transfer"/applicationId = "dev.mochi.transfer.dev"/' android/app/build.gradle.kts
-          sed -i 's/android:label="Mochi"/android:label="Mochi Dev"/' android/app/src/main/AndroidManifest.xml
-          grep -Fq 'applicationId = "dev.mochi.transfer.dev"' android/app/build.gradle.kts
-      - name: Build APK (release)
-        if: ${{ !contains(github.ref_name, '-debug') }}
+      - name: Build Android APK
         run: flutter build apk --release
-      - name: Build APK (device testing)
-        if: ${{ contains(github.ref_name, '-debug') }}
-        run: flutter build apk --debug
       - uses: actions/upload-artifact@v4
         with:
           name: mochi-android-apk
-          path: build/app/outputs/flutter-apk/app-*.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
 
   windows:
-    if: (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')) || (github.event_name == 'push' && (!contains(github.ref_name, '-only-') || endsWith(github.ref_name, '-only-windows')))
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
@@ -102,7 +93,6 @@ jobs:
           & $compiler "/DAppVersion=$version" "/DBuildDir=$release" "/DIconPath=$icon" "/DOutputPath=$output" 'tool\windows\Mochi.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: mochi-windows-x64
           path: |
@@ -112,7 +102,7 @@ jobs:
           retention-days: 14
 
   linux:
-    if: (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'linux')) || (github.event_name == 'push' && (!contains(github.ref_name, '-only-') || endsWith(github.ref_name, '-only-linux')))
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -138,7 +128,7 @@ jobs:
           retention-days: 14
 
   macos:
-    if: (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos')) || (github.event_name == 'push' && (!contains(github.ref_name, '-only-') || endsWith(github.ref_name, '-only-macos')))
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
@@ -155,23 +145,60 @@ jobs:
           CODE_SIGNING_ALLOWED: 'NO'
         run: flutter build macos --release
       - name: Package macOS
+        shell: bash
         run: |
+          set -euo pipefail
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
           archs=$(lipo -archs "$app/Contents/MacOS/$executable")
           echo "$archs"
           [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
           mkdir -p macos-package
           ditto "$app" macos-package/Mochi.app
-          cp tool/macos/Install-Mochi.command macos-package/
-          cp tool/macos/README.txt macos-package/
-          ditto -c -k --sequesterRsrc macos-package mochi-macos.zip
+          ln -s /Applications macos-package/Applications
+          ditto -c -k --sequesterRsrc --keepParent macos-package/Mochi.app mochi-macos-universal.zip
+          size_mb=$(( $(du -sk macos-package | cut -f1) / 1024 + 128 ))
+          hdiutil create -volname Mochi -srcfolder macos-package -size "${size_mb}m" -format UDZO -ov mochi-macos-universal.dmg
+          unzip -tqq mochi-macos-universal.zip
+          hdiutil imageinfo mochi-macos-universal.dmg >/dev/null
+          codesign --display --verbose=2 macos-package/Mochi.app || true
       - uses: actions/upload-artifact@v4
         with:
           name: mochi-macos
-          path: mochi-macos.zip
+          path: |
+            mochi-macos-universal.zip
+            mochi-macos-universal.dmg
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mochi-*
+          path: release
+          merge-multiple: true
+      - name: Verify release packages
+        run: |
+          set -euo pipefail
+          for file in app-release.apk mochi-windows-x64.zip Mochi-Setup-x64.exe mochi-linux-x64.tar.gz mochi-macos-universal.zip mochi-macos-universal.dmg; do
+            test -s "release/$file"
+          done
+          mv release/app-release.apk release/mochi-android.apk
+          (cd release && sha256sum mochi-android.apk mochi-windows-x64.zip Mochi-Setup-x64.exe mochi-linux-x64.tar.gz mochi-macos-universal.zip mochi-macos-universal.dmg > SHA256SUMS.txt)
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "Mochi $GITHUB_REF_NAME" --notes "Android APK, Windows ZIP and installer, Linux TAR.GZ, macOS universal DMG and ZIP. Windows installer and macOS app are not Developer ID/Authenticode signed; DMG: drag Mochi.app to Applications. LAN transfers are not end-to-end encrypted."
+          fi
