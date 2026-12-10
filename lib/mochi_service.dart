@@ -39,6 +39,7 @@ class MochiService extends ChangeNotifier {
   int _ticks = 0;
   Future<void> Function(IncomingRequest)? onRequest;
   Future<void> Function(IncomingRequest)? onWithdrawn;
+  Future<void> Function(IncomingRequest)? onReceived;
 
   List<IncomingRequest> get requests => inbox.where((item) => item.status == 'pending').toList();
   Peer? findPeer(String peerId) => _peers[peerId];
@@ -329,7 +330,14 @@ class MochiService extends ChangeNotifier {
         hosts[peer.host] = peer;
       }
     }
-    for (final peer in hosts.values) {
+    final candidates = hosts.values.toList()..sort((a, b) {
+      final left = _lastProbed[a.host];
+      final right = _lastProbed[b.host];
+      if (left == null) return right == null ? 0 : -1;
+      if (right == null) return 1;
+      return left.compareTo(right);
+    });
+    for (final peer in candidates) {
       if (_probing.length >= 3) break;
       if (peer.online && now.difference(peer.seen).inSeconds < 9) continue;
       final last = _lastProbed[peer.host];
@@ -630,7 +638,8 @@ class MochiService extends ChangeNotifier {
     if (outbox.any((other) => !identical(other, item) && other.staged &&
       other.path == item.path &&
       (other.status == 'waiting' || other.status == 'notified' ||
-       other.status == 'approved' || other.status == 'sending'))) return;
+       other.status == 'approved' || other.status == 'sending' ||
+       other.status == 'error'))) return;
     try {
       final file = File(item.path);
       if (await file.exists()) await file.delete();
@@ -657,8 +666,9 @@ class MochiService extends ChangeNotifier {
         _retryQueue();
       });
     }
+    if (_receiving.isNotEmpty) return;
     for (final item in inbox) {
-      if (item.status != 'approved' || _receiving.contains(item.id)) continue;
+      if (item.status != 'approved') continue;
       final last = _attempts['pull:' + item.id];
       if (last != null && now.difference(last).inSeconds < 14) continue;
       final peer = _peers[item.senderId];
@@ -669,6 +679,7 @@ class MochiService extends ChangeNotifier {
       }
       _attempts['pull:' + item.id] = now;
       _receive(item);
+      break;
     }
   }
 
@@ -1117,6 +1128,9 @@ class MochiService extends ChangeNotifier {
       try {
         sendJson(socket, {'stored': true});
         await socket.flush();
+      } catch (_) {}
+      try {
+        await onReceived?.call(item);
       } catch (_) {}
     } catch (e) {
       item.status = 'approved';

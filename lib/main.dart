@@ -58,6 +58,7 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
     service.addListener(_rebuild);
     service.onRequest = _notify;
     service.onWithdrawn = _removeNotification;
+    service.onReceived = _notifyReceived;
     _initialize();
   }
 
@@ -109,6 +110,23 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
         body: request.kind == 'file' ? '${request.filename} • ${prettySize(request.size)}' : 'Wiadomość tekstowa',
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails('incoming', 'Przychodzące przesyłki', channelDescription: 'Prośby o odebranie plików i tekstu', importance: Importance.high, priority: Priority.high),
+          macOS: DarwinNotificationDetails(),
+          linux: LinuxNotificationDetails(),
+          windows: WindowsNotificationDetails(),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _notifyReceived(IncomingRequest request) async {
+    if (!notificationReady) return;
+    try {
+      await notifications.show(
+        id: int.parse(request.id.substring(0, 7), radix: 16),
+        title: 'Odebrano od ${request.sender}',
+        body: request.kind == 'file' ? '${request.filename} • ${prettySize(request.size)}' : 'Wiadomość tekstowa',
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails('received', 'Odebrane przesyłki', channelDescription: 'Potwierdzenia zakończonych transferów'),
           macOS: DarwinNotificationDetails(),
           linux: LinuxNotificationDetails(),
           windows: WindowsNotificationDetails(),
