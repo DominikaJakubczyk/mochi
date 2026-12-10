@@ -189,6 +189,15 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _showWifiName() async {
+    if (!(await Permission.locationWhenInUse.request()).isGranted) {
+      _message('Android wymaga dostępu do lokalizacji, żeby odczytać nazwę Wi-Fi.');
+      return;
+    }
+    await service.refreshNetworkInfo();
+    if (service.wifiName.isEmpty) _message('Włącz lokalizację w Androidzie, żeby wyświetlić SSID.');
+  }
+
   Future<void> _rename() async {
     var newName = service.name;
     final name = await showDialog<String>(
@@ -374,6 +383,11 @@ class _MochiHomeState extends State<MochiHome> with WidgetsBindingObserver {
         Row(children: [const Icon(Icons.devices_rounded, color: lavender), const SizedBox(width: 10), Expanded(child: Text(service.name.isEmpty ? 'Uruchamianie...' : service.name, style: const TextStyle(fontWeight: FontWeight.w600))), IconButton(tooltip: 'Zmień nazwę', onPressed: _rename, icon: const Icon(Icons.edit_rounded, size: 20))]),
         const SizedBox(height: 8),
         Row(children: [Icon(Icons.circle, size: 10, color: service.started ? const Color(0xFF65BA88) : Colors.redAccent), const SizedBox(width: 8), Text(service.started ? 'Widoczne w sieci lokalnej' : 'Niedostępne')]),
+        const SizedBox(height: 8),
+        Row(children: [const Icon(Icons.lan_outlined, size: 18, color: lavender), const SizedBox(width: 10), Expanded(child: Text('IP: ${service.localIp.isEmpty ? 'Brak połączenia' : service.localIp}', style: const TextStyle(fontSize: 13, color: ink)))]),
+        const SizedBox(height: 5),
+        Row(children: [const Icon(Icons.wifi_rounded, size: 18, color: lavender), const SizedBox(width: 10), Expanded(child: Text('Wi-Fi: ${service.wifiName.isEmpty ? 'Nazwa niedostępna' : service.wifiName}', style: const TextStyle(fontSize: 13, color: ink), overflow: TextOverflow.ellipsis)),
+          if (Platform.isAndroid && service.wifiName.isEmpty) TextButton(onPressed: _showWifiName, child: const Text('Pokaż'))]),
         const SizedBox(height: 12),
         Row(children: [
           const Icon(Icons.folder_open_rounded, color: lavender, size: 20),

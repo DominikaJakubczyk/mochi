@@ -2,6 +2,10 @@ package dev.mochi.transfer
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -18,12 +22,33 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.nio.ByteBuffer
 
 class MainActivity : FlutterActivity() {
     private var storagePermissionResult: MethodChannel.Result? = null
     private var folderSelectionResult: MethodChannel.Result? = null
     private val storagePermissionRequestCode = 7401
     private val folderSelectionRequestCode = 7402
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    override fun onStart() {
+        super.onStart()
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            multicastLock = wifi.createMulticastLock("Mochi discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onStop() {
+        multicastLock?.let { if (it.isHeld) it.release() }
+        multicastLock = null
+        super.onStop()
+    }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -64,6 +89,31 @@ class MainActivity : FlutterActivity() {
                     result.success(configured?.trim()?.takeIf {
                         it.isNotEmpty() && !it.equals("localhost", true)
                     } ?: fallback)
+                }
+
+                "networkDetails" -> {
+                    val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    val link = connectivity.allNetworks.asSequence().filter { network ->
+                        connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    }.mapNotNull { network ->
+                        connectivity.getLinkProperties(network)?.linkAddresses?.firstOrNull { it.address is Inet4Address }
+                    }.firstOrNull()
+                    val ipv4 = link?.address as? Inet4Address
+                    val prefix = link?.prefixLength ?: 32
+                    val broadcast = if (ipv4 != null && prefix in 1..30) {
+                        val address = ByteBuffer.wrap(ipv4.address).int
+                        val mask = -1 shl (32 - prefix)
+                        InetAddress.getByAddress(ByteBuffer.allocate(4).putInt(address or mask.inv()).array()).hostAddress
+                    } else ""
+                    val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    val ssid = if (Build.VERSION.SDK_INT < 23 ||
+                        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                        try { wifi.connectionInfo.ssid?.takeUnless { it == "<unknown ssid>" } ?: "" }
+                        catch (_: Exception) { "" }
+                    } else ""
+                    result.success(mapOf("ip" to (ipv4?.hostAddress ?: ""),
+                        "broadcast" to (broadcast ?: ""),
+                        "ssid" to ssid.removeSurrounding("\"")))
                 }
 
                 "needsLocalNetworkPermission" ->

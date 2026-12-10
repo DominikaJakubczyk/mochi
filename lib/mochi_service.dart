@@ -19,6 +19,10 @@ class MochiService extends ChangeNotifier {
   double progress = 0;
   bool started = false;
   String saveDirectory = '';
+  String localIp = '', wifiName = '';
+  InternetAddress? _directedBroadcast;
+  DateTime? _lastWifiLookup;
+  static final _multicastAddress = InternetAddress('239.255.42.99');
   static const _platform = MethodChannel('dev.mochi/transfer');
 
   final Map<String, Peer> _peers = {};
@@ -117,6 +121,12 @@ class MochiService extends ChangeNotifier {
       _discovery = await RawDatagramSocket.bind(InternetAddress.anyIPv4, discoveryPort, reuseAddress: true);
       _discovery!.broadcastEnabled = true;
       _subscription = _discovery!.listen(_onDatagram);
+      try {
+        for (final network in await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false)) {
+          try { _discovery!.joinMulticast(_multicastAddress, network); } catch (_) {}
+        }
+      } catch (_) {}
+      await refreshNetworkInfo();
       started = true;
       error = null;
       _ticks = 0;
@@ -125,6 +135,7 @@ class MochiService extends ChangeNotifier {
         _ticks++;
         _announce();
         if (_ticks % 3 == 0) {
+          refreshNetworkInfo();
           _probeKnownPeers();
           _retryQueue();
           notifyListeners();
@@ -281,6 +292,67 @@ class MochiService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> refreshNetworkInfo() async {
+    var ip = '';
+    var ssid = wifiName;
+    InternetAddress? broadcast;
+    try {
+      final networks = await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false);
+      for (final network in networks) {
+        if (network.name.startsWith('docker') || network.name.startsWith('veth') ||
+            network.name.startsWith('tun') || network.name.startsWith('wg')) continue;
+        for (final address in network.addresses) {
+          if (isLocalAddress(address) && !address.isLoopback) {
+            ip = address.address;
+            break;
+          }
+        }
+        if (ip.isNotEmpty) break;
+      }
+      if (Platform.isAndroid) {
+        final details = await _platform.invokeMapMethod<String, String>('networkDetails');
+        ip = details?['ip']?.isNotEmpty == true ? details!['ip']! : ip;
+        ssid = details?['ssid'] ?? '';
+        final value = details?['broadcast'] ?? '';
+        broadcast = InternetAddress.tryParse(value);
+      } else if (Platform.isMacOS) {
+        final details = await _platform.invokeMapMethod<String, String>('networkDetails');
+        ssid = details?['ssid'] ?? '';
+      } else if (Platform.isLinux || Platform.isWindows) {
+        final now = DateTime.now();
+        if (_lastWifiLookup == null || now.difference(_lastWifiLookup!) >= const Duration(minutes: 1) || ip != localIp) {
+          _lastWifiLookup = now;
+          final result = Platform.isLinux
+            ? await Process.run('nmcli', ['-t', '-f', 'IN-USE,SSID', 'dev', 'wifi', 'list', '--rescan', 'no']).timeout(const Duration(seconds: 2))
+            : await Process.run('netsh', ['wlan', 'show', 'interfaces']).timeout(const Duration(seconds: 2));
+          if (result.exitCode == 0) {
+            ssid = '';
+            for (final line in (result.stdout as String).split('\n')) {
+              if (Platform.isLinux && line.startsWith('*:')) {
+                ssid = line.substring(2).replaceAll(r'\:', ':');
+                break;
+              }
+              if (Platform.isWindows) {
+                final match = RegExp(r'^\s*SSID\s*:\s*(.+)$').firstMatch(line);
+                if (match != null) {
+                  ssid = match.group(1)!.trim();
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    if (ip != localIp || ssid != wifiName || broadcast?.address != _directedBroadcast?.address) {
+      localIp = ip;
+      wifiName = ssid;
+      _directedBroadcast = broadcast;
+      _announce();
+      notifyListeners();
+    }
+  }
+
   void _announce({InternetAddress? to, int port = discoveryPort}) {
     final socket = _discovery;
     if (socket == null) return;
@@ -288,21 +360,24 @@ class MochiService extends ChangeNotifier {
       'app': 'mochi', 'v': protocolVersion, 'id': id,
       'name': name, 'platform': Platform.operatingSystem, 'port': transferPort,
     }));
-    try {
-      socket.send(bytes, to ?? InternetAddress('255.255.255.255'), port);
-    } catch (_) {}
+    final destinations = to == null
+      ? <InternetAddress>[InternetAddress('255.255.255.255'),
+          if (_directedBroadcast != null) _directedBroadcast!, _multicastAddress]
+      : <InternetAddress>[to];
+    for (final destination in destinations) {
+      try { socket.send(bytes, destination, port); } catch (_) {}
+    }
     if (to == null && _ticks % 3 == 0) {
       for (final peer in _peers.values.take(24)) {
         final address = InternetAddress.tryParse(peer.host);
         if (address == null || !isLocalAddress(address) || address.isLoopback) continue;
-        try {
-          socket.send(bytes, address, discoveryPort);
-        } catch (_) {}
+        try { socket.send(bytes, address, discoveryPort); } catch (_) {}
       }
     }
   }
 
   void refresh() {
+    refreshNetworkInfo();
     _lastProbed.clear();
     _announce();
     _probeKnownPeers();

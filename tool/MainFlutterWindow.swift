@@ -1,4 +1,5 @@
 import Cocoa
+import CoreWLAN
 import FlutterMacOS
 import Darwin
 
@@ -27,6 +28,8 @@ class MainFlutterWindow: NSWindow {
       switch call.method {
       case "deviceName":
         result(Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
+      case "networkDetails":
+        result(["ssid": CWWiFiClient.shared().interface()?.ssid() ?? ""])
       case "cloneStageFile":
         guard let args = call.arguments as? [String: String],
               let source = args["source"], let target = args["target"] else {
